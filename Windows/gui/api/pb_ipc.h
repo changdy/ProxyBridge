@@ -26,6 +26,7 @@ static volatile LONG    g_ipcTestResult = -1;
 static PBLogCallback        g_ipcLogCb = NULL;
 static PBConnectionCallback g_ipcConnCb = NULL;
 static PBConnectionCallbackEx g_ipcConnCbEx = NULL;
+static PBConnectionEventCallback g_ipcConnEventCb = NULL;
 static PBTestLogCallback    g_ipcTestCb = NULL;
 static void*                g_ipcTestUser = NULL;
 
@@ -52,19 +53,34 @@ static DWORD WINAPI PbIpcReader(LPVOID arg)
             PbR_Str(&r, b, sizeof(b), NULL); UINT32 port = PbR_U32(&r);
             PbR_Str(&r, c, sizeof(c), NULL);
             if (r.ok && g_ipcConnCb) g_ipcConnCb(a, pid, b, (unsigned short)port, c);
-            if (r.ok && g_ipcConnCbEx)
+            if (r.ok && (g_ipcConnCbEx || g_ipcConnEventCb))
             {
                 char path[1024] = "", domain[256] = "";
-                UINT64 timestamp = 0;
+                PBConnectionEvent event = {0};
                 if (r.pos < r.len)   // old services send only the prefix
                 {
                     PbR_Str(&r, path, sizeof(path), NULL);
                     PbR_Str(&r, domain, sizeof(domain), NULL);
-                    UINT32 lo = PbR_U32(&r), hi = PbR_U32(&r);
-                    timestamp = ((UINT64)hi << 32) | lo;
+                    event.timestamp = PbR_U64(&r);
+                    if (r.pos < r.len) event.id = PbR_U64(&r);
                 }
-                if (r.ok) g_ipcConnCbEx(a, pid, b, (unsigned short)port, c, path, domain, timestamp);
+                if (r.ok && g_ipcConnCbEx) g_ipcConnCbEx(a, pid, b, (unsigned short)port, c, path, domain, event.timestamp);
+                if (r.ok && g_ipcConnEventCb)
+                {
+                    event.pid = pid; event.port = (unsigned short)port;
+                    event.process = a; event.ip = b; event.info = c; event.path = path; event.domain = domain;
+                    g_ipcConnEventCb(&event);
+                }
             }
+        }
+        else if (type == PBEVT_CONN_DOMAIN && g_ipcConnEventCb)
+        {
+            PBConnectionEvent event = {0};
+            char domain[256];
+            event.id = PbR_U64(&r);
+            PbR_Str(&r, domain, sizeof(domain), NULL);
+            event.domain_update = TRUE; event.domain = domain;
+            if (r.ok && event.id && domain[0]) g_ipcConnEventCb(&event);
         }
         else if (type == PBEVT_TEST_LINE)
         {
@@ -185,6 +201,7 @@ static void IpcSetEnabled(BOOL v)     { PBIPC_BEGIN(PBOP_SET_ENABLED);     PbW_U
 static void IpcSetLogCallback(PBLogCallback cb)               { g_ipcLogCb = cb; }
 static void IpcSetConnectionCallback(PBConnectionCallback cb) { g_ipcConnCb = cb; }
 static void IpcSetConnectionCallbackEx(PBConnectionCallbackEx cb) { g_ipcConnCbEx = cb; }
+static void IpcSetConnectionEventCallback(PBConnectionEventCallback cb) { g_ipcConnEventCb = cb; }
 static BOOL IpcStart(void) { PBIPC_BEGIN(PBOP_START); PBIPC_END(); }
 static BOOL IpcStop(void)  { PBIPC_BEGIN(PBOP_STOP);  PBIPC_END(); }
 
@@ -300,6 +317,7 @@ static int PB_LoadService(PBApi* api)
     api->SetLogCallback = IpcSetLogCallback;
     api->SetConnectionCallback = IpcSetConnectionCallback;
     api->SetConnectionCallbackEx = IpcSetConnectionCallbackEx;
+    api->SetConnectionEventCallback = IpcSetConnectionEventCallback;
     api->SetTrafficLoggingEnabled = IpcSetTrafficLog;   api->SetEnabled = IpcSetEnabled;   api->SetLogEveryConnection = IpcSetLogAll;
     api->ClearConnectionLogs = IpcClearConnLogs;   api->Start = IpcStart; api->Stop = IpcStop;
     api->GetFlows = IpcGetFlows;

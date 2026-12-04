@@ -59,6 +59,21 @@ static void  begin(UINT32 op) { PbW_Init(&W, rq, sizeof rq); PbW_U32(&W, op); }
 static BOOL  run(UINT32* ret) { PbW resp; PbW_Init(&resp, rs, sizeof rs); BOOL ok = Dispatch(rq, W.len, &resp); if (ok && ret) { PbR r; PbR_Init(&r, rs, resp.len); *ret = PbR_U32(&r); } return ok; }
 
 static int g_connEvents;
+static int g_detailedConnEvents;
+static void CheckDetailedConnEvent(const PBConnectionEvent* event)
+{
+    int i = g_detailedConnEvents++;
+    if (i < 2)
+    {
+        CHECK(!event->domain_update && event->id == 0 && event->pid == 23);
+        CHECK(event->timestamp == (i == 0 ? 0x1122334455667788ull : 0));
+        return;
+    }
+    CHECK(event->id == 0x0123456789abcdefull);
+    if (i == 2) CHECK(!event->domain_update && event->pid == 23 && !strcmp(event->domain, "cached.example"));
+    else        CHECK(event->domain_update && !strcmp(event->domain, "handshake.example"));
+}
+
 static void CheckConnEvent(const char* proc, DWORD pid, const char* ip, unsigned short port, const char* info,
                            const char* path, const char* domain, UINT64 time)
 {
@@ -79,6 +94,7 @@ static void CheckConnectionEvents(void)
     g_evt_live = 1;
     OnConnEx("client.exe", 23, "2001:db8::1", 443, "Direct", "C:\\Apps\\client.exe", "cached.example", 0x1122334455667788ull);
     g_ipcConnCbEx = CheckConnEvent;
+    g_ipcConnEventCb = CheckDetailedConnEvent;
     CloseHandle(g_evt);
     PbIpcReader(NULL);
     CloseHandle(g_ipcEvt);
@@ -94,11 +110,28 @@ static void CheckConnectionEvents(void)
         PbIpcReader(NULL);
         CloseHandle(g_ipcEvt);
     }
+    g_ipcConnCbEx = NULL;
+    for (int i = 0; i < 2; i++)
+    {
+        opened = CreatePipe(&g_ipcEvt, &g_evt, NULL, 0);
+        CHECK(opened);
+        if (!opened) break;
+        PBConnectionEvent event = {0};
+        event.id = 0x0123456789abcdefull;
+        event.domain_update = i != 0;
+        event.pid = 23; event.port = 443; event.process = "client.exe"; event.ip = "2001:db8::1";
+        event.domain = i ? "handshake.example" : "cached.example";
+        OnConnectionEvent(&event);
+        CloseHandle(g_evt);
+        PbIpcReader(NULL);
+        CloseHandle(g_ipcEvt);
+    }
     g_evt = g_ipcEvt = INVALID_HANDLE_VALUE;
     g_evt_live = 0;
-    g_ipcConnCbEx = NULL;
+    g_ipcConnEventCb = NULL;
     DeleteCriticalSection(&g_evt_lock);
     CHECK(g_connEvents == 2);
+    CHECK(g_detailedConnEvents == 4);
 }
 
 int main(void)

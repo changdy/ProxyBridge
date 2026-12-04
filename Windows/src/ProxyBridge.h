@@ -20,6 +20,7 @@ typedef void (*ConnectionCallback)(const char* process_name, DWORD pid, const ch
 // Strings are UTF-8 and valid for the callback only. The timestamp is UTC FILETIME ticks.
 typedef void (*ConnectionCallbackEx)(const char* process_name, DWORD pid, const char* dest_ip, UINT16 dest_port,
                                     const char* proxy_info, const char* process_path, const char* dest_domain, UINT64 timestamp);
+#include "pb_connection_event.h"
 
 typedef enum {
     PROXY_TYPE_HTTP = 0,
@@ -89,6 +90,7 @@ PROXYBRIDGE_API void ProxyBridge_SetEnabled(BOOL enable);   // main switch: FALS
 PROXYBRIDGE_API void ProxyBridge_SetLogCallback(LogCallback callback);
 PROXYBRIDGE_API void ProxyBridge_SetConnectionCallback(ConnectionCallback callback);
 PROXYBRIDGE_API void ProxyBridge_SetConnectionCallbackEx(ConnectionCallbackEx callback);
+PROXYBRIDGE_API void ProxyBridge_SetConnectionEventCallback(PBConnectionEventCallback callback);
 PROXYBRIDGE_API void ProxyBridge_SetTrafficLoggingEnabled(BOOL enable);
 PROXYBRIDGE_API void ProxyBridge_ClearConnectionLogs(void);  // Clear connection history from memory
 PROXYBRIDGE_API BOOL ProxyBridge_Start(void);

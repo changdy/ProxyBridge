@@ -232,7 +232,7 @@ static const wchar_t* const g_strings[S_COUNT][2] = {
     /* S_CONN_NAME         */ { L"Process name", L"进程文件名" },
     /* S_CONN_PATH         */ { L"Process path", L"进程文件路径" },
     /* S_CONN_ADDRESS      */ { L"Remote address", L"远程地址" },
-    /* S_CONN_DOMAIN       */ { L"Remote domain (inferred)", L"远程域名（推测）" },
+    /* S_CONN_DOMAIN       */ { L"Remote domain", L"远程域名" },
     /* S_CONN_MODE         */ { L"Access method", L"访问方式" },
     /* S_CONN_DIRECT       */ { L"Direct", L"直连" },
     /* S_CONN_PROXY        */ { L"Proxy", L"代理" },

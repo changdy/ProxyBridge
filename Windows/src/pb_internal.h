@@ -33,7 +33,7 @@ typedef char pb_fd_setsize_fits_all_proxies[(FD_SETSIZE >= 2 * MAX_PROXY_CONFIGS
 #define LOCAL_UDP_RELAY_PORT 34011  // its running UDP port still make sure to not run on same port as TCP, opening same port and tcp and udp cause issue and handling port at relay server response injection
 #define MAX_PROCESS_NAME 1024        // one process image name / path read from the OS
 #define MAX_RULE_PROCESS_LIST 24576  // a rule's Applications list in UTF-8: 8191 UTF-16 characters at up to 3 bytes each
-#define VERSION "4.3.0"
+#define VERSION "4.3.1"
 #define PID_CACHE_SIZE 1024
 #define PID_CACHE_TTL_MS 30000
 // Single packet-processor thread eliminates TCP packet reordering.
@@ -337,6 +337,14 @@ BOOL dns_parse_name(const UINT8 *msg, int msg_len, int *offset, char *dst, int d
 void snoop_dns_response(const UINT8 *payload, int payload_len);
 void cleanup_stale_dns_cache(void);
 void flush_dns_resolver_cache(void);
+
+// pb_domain.c - inspect a bounded TCP prefix for a domain to display in the connection log.
+extern volatile LONG g_domain_watch_ports[65536];
+void domain_watch_start(UINT64 id, UINT16 source_port, UINT16 dest_port, const UINT8* source, const UINT8* dest,
+                       UINT8 address_size, UINT32 first_seq);
+UINT64 domain_watch_data(UINT16 source_port, UINT16 dest_port, const UINT8* source, const UINT8* dest,
+                         UINT8 address_size, UINT32 seq, const UINT8* data, size_t size, BOOL closed, char out[256]);
+void domain_watch_cleanup(BOOL all);
 
 // ---- pb_socks5.c ----
 int socks5_read_connect_reply(SOCKET s, int *reply);

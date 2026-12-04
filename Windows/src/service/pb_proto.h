@@ -51,9 +51,10 @@ enum {
 enum {
     PBEVT_LOG = 1,            // str message
     PBEVT_CONN,               // str process, u32 pid, str ip, u32 port, str info;
-                              // optional tail: str path, str domain, u32 timeLo, u32 timeHi (UTC FILETIME)
+                              // optional tail: str path, str domain, u64 time (UTC FILETIME), optional u64 connection id
     PBEVT_TEST_LINE,          // str line
-    PBEVT_TEST_DONE           // u32 result (int)
+    PBEVT_TEST_DONE,          // u32 result (int)
+    PBEVT_CONN_DOMAIN         // u64 connection id, str domain from the connection itself
 };
 
 // writer
@@ -64,6 +65,10 @@ static void PbW_U32(PbW *w, UINT32 v)
 {
     if (!w->ok || w->len + 4 > w->cap) { w->ok = FALSE; return; }
     memcpy(w->buf + w->len, &v, 4); w->len += 4;
+}
+static void PbW_U64(PbW *w, UINT64 v)
+{
+    PbW_U32(w, (UINT32)v); PbW_U32(w, (UINT32)(v >> 32));
 }
 static void PbW_Str(PbW *w, const char *s)
 {
@@ -85,6 +90,11 @@ static UINT32 PbR_U32(PbR *r)
     if (!r->ok || r->pos + 4 > r->len) { r->ok = FALSE; return 0; }
     memcpy(&v, r->buf + r->pos, 4); r->pos += 4;
     return v;
+}
+static UINT64 PbR_U64(PbR *r)
+{
+    UINT32 lo = PbR_U32(r), hi = PbR_U32(r);
+    return ((UINT64)hi << 32) | lo;
 }
 // Copies into out (always NUL-terminated, truncated to outCap-1). Returns FALSE if the string
 // was NULL (out[0] = 0) or the message is malformed. *isNull is set for the NULL case.

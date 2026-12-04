@@ -81,7 +81,11 @@ static void CheckConnections(void)
     ConnReadLegacyPath(&legacy);
     CHECK(!wcscmp(legacy.path, executable));
     const UINT64 time = 134408160000000000ull;
-    PBConnCbEx("test-main.exe", 2, "2001:db8::10", 443, "Proxy SOCKS5://127.0.0.1:1080 (UDP)", path, "new.example", time);
+    PBConnectionEvent event = {0};
+    event.id = 42; event.timestamp = time; event.pid = 2; event.port = 443;
+    event.process = "test-main.exe"; event.ip = "2001:db8::10"; event.info = "Proxy SOCKS5://127.0.0.1:1080 (UDP)";
+    event.path = path; event.domain = "new.example";
+    PBConnEvent(&event);
     PBConnCbEx("old.exe", 11, "192.0.2.10", 80, "Direct", NULL, NULL, time - 10000000);
     SendMessageW(g_hMain, WM_TIMER, TIMER_LOG, 0);
     CHECK(ListView_GetItemCount(g_hConnLog) == 2 && g_connView[0]->pid == 2);
@@ -115,6 +119,17 @@ static void CheckConnections(void)
 
     SetWindowTextW(g_hConnSearch, L"new.example");
     CHECK(ListView_GetItemCount(g_hConnLog) == 1 && g_connView[0]->pid == 2);
+    SetWindowTextW(g_hConnSearch, L"handshake.example");
+    CHECK(ListView_GetItemCount(g_hConnLog) == 0);
+    PBConnectionEvent update = {0};
+    update.id = 43; update.domain_update = TRUE; update.domain = "handshake.example";
+    PBConnEvent(&update);
+    SendMessageW(g_hMain, WM_TIMER, TIMER_LOG, 0);
+    CHECK(ListView_GetItemCount(g_hConnLog) == 0);
+    update.id = 42;
+    PBConnEvent(&update);
+    SendMessageW(g_hMain, WM_TIMER, TIMER_LOG, 0);
+    CHECK(ListView_GetItemCount(g_hConnLog) == 1 && !wcscmp(g_connView[0]->domain, L"handshake.example"));
     SetWindowTextW(g_hConnSearch, L"");
     CHECK(ListView_GetItemCount(g_hConnLog) == 2);
     SortConnections(CONN_PID);

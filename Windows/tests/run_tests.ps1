@@ -17,6 +17,7 @@
     test_rules_match    individual matchers (IP, port, process, domain patterns) and rule ordering/API
     test_conntrack      connection table (#209) and the Connections-log rules (Log Every Connection)
     test_dns            the DNS reply parser behind domain rules (guard-page hardened)
+    test_domain         HTTP Host and TLS SNI capture for logged TCP connections
     test_proxy_protocols SOCKS5 and HTTP CONNECT handshakes against a scripted fake proxy
     test_cli            the command-line client's host-list helpers
     test_gui_misc       updater version logic, EN/ZH string table, log filters, log store, conversions
@@ -70,7 +71,7 @@ New-Item -ItemType Directory -Path $Out | Out-Null
 $wdDll = Join-Path $WinDivertPath "$Arch\WinDivert.dll"
 if (Test-Path $wdDll) { Copy-Item $wdDll $Out } else { Write-Host "WARNING: $wdDll not found; the engine tests need it to start" -ForegroundColor Yellow }
 
-$core = 'ProxyBridge.c','pb_util.c','pb_process.c','pb_rules.c','pb_proxy.c','pb_dns.c','pb_socks5.c','pb_http.c','pb_conntrack.c','pb_relay.c','pb_sockmap.c' | ForEach-Object { "src\$_" }
+$core = 'ProxyBridge.c','pb_util.c','pb_process.c','pb_rules.c','pb_proxy.c','pb_dns.c','pb_domain.c','pb_socks5.c','pb_http.c','pb_conntrack.c','pb_relay.c','pb_sockmap.c' | ForEach-Object { "src\$_" }
 $warn = '/W3 /wd4100 /wd4189 /wd4267 /wd4244 /wd4996'
 $wdInc = "/I`"$WinDivertPath\include`""
 $wdLib = "/LIBPATH:`"$WinDivertPath\$Arch`""
@@ -96,6 +97,7 @@ $tests = @(
     @{ n='test_conntrack';       src=@('tests\test_conntrack.c') + $core;                   cl=$clCore;  link=$lnCore; ui=$false },
     @{ n='test_flows';           src=@('tests\test_flows.c') + $core;                       cl=$clCore;  link=$lnCore; ui=$false },
     @{ n='test_dns';             src=@('tests\test_dns.c') + $core;                         cl=$clCore;  link=$lnCore; ui=$false },
+    @{ n='test_domain';          src=@('tests\test_domain.c', 'src\pb_domain.c');            cl=$clCore;  link=$lnCore; ui=$false },
     @{ n='test_proxy_protocols'; src=@('tests\test_proxy_protocols.c') + $core;             cl=$clCore;  link=$lnCore; ui=$false },
     @{ n='test_cli';             src=@('tests\test_cli.c');                                 cl="$clPlain /D_WINSOCK_DEPRECATED_NO_WARNINGS /D_WIN32_WINNT=0x0601"; link='winhttp.lib shell32.lib advapi32.lib'; ui=$false },
     @{ n='test_gui_misc';        src=@('tests\test_gui_misc.c', $prof);                     cl=$clUni;   link=$lnGui;  ui=$false },

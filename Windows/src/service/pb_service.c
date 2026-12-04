@@ -74,15 +74,31 @@ static void OnLog(const char *msg)
     if (w.ok) SendEvent(b, w.len);
 }
 
+static void OnConnectionEvent(const PBConnectionEvent* event)
+{
+    BYTE b[8192]; PbW w; PbW_Init(&w, b, sizeof(b));
+    if (event->domain_update)
+    {
+        PbW_U32(&w, PBEVT_CONN_DOMAIN); PbW_U64(&w, event->id); PbW_Str(&w, event->domain);
+    }
+    else
+    {
+        PbW_U32(&w, PBEVT_CONN); PbW_Str(&w, event->process); PbW_U32(&w, event->pid);
+        PbW_Str(&w, event->ip); PbW_U32(&w, event->port); PbW_Str(&w, event->info);
+        PbW_Str(&w, event->path); PbW_Str(&w, event->domain);
+        PbW_U64(&w, event->timestamp);
+        if (event->id) PbW_U64(&w, event->id);
+    }
+    if (w.ok) SendEvent(b, w.len);
+}
+
 static void OnConnEx(const char *proc, DWORD pid, const char *ip, unsigned short port, const char *info,
                      const char *path, const char *domain, UINT64 timestamp)
 {
-    BYTE b[8192]; PbW w; PbW_Init(&w, b, sizeof(b));
-    PbW_U32(&w, PBEVT_CONN); PbW_Str(&w, proc); PbW_U32(&w, pid);
-    PbW_Str(&w, ip); PbW_U32(&w, port); PbW_Str(&w, info);
-    PbW_Str(&w, path); PbW_Str(&w, domain);
-    PbW_U32(&w, (UINT32)timestamp); PbW_U32(&w, (UINT32)(timestamp >> 32));
-    if (w.ok) SendEvent(b, w.len);
+    PBConnectionEvent event = {0};
+    event.timestamp = timestamp; event.pid = pid; event.port = port;
+    event.process = proc; event.ip = ip; event.info = info; event.path = path; event.domain = domain;
+    OnConnectionEvent(&event);
 }
 
 static void OnConn(const char *proc, DWORD pid, const char *ip, unsigned short port, const char *info)
@@ -284,7 +300,8 @@ static void ServeClient(void)
     // fresh engine for every client
     if (!PB_LoadDirect(&g_api)) return;
     g_api.SetLogCallback(OnLog);
-    if (g_api.SetConnectionCallbackEx) g_api.SetConnectionCallbackEx(OnConnEx);
+    if (g_api.SetConnectionEventCallback) g_api.SetConnectionEventCallback(OnConnectionEvent);
+    else if (g_api.SetConnectionCallbackEx) g_api.SetConnectionCallbackEx(OnConnEx);
     else g_api.SetConnectionCallback(OnConn);
     InterlockedExchange(&g_evt_live, 1);
 
@@ -304,6 +321,7 @@ static void ServeClient(void)
     if (g_api.SetLogCallback) g_api.SetLogCallback(NULL);
     if (g_api.SetConnectionCallback) g_api.SetConnectionCallback(NULL);
     if (g_api.SetConnectionCallbackEx) g_api.SetConnectionCallbackEx(NULL);
+    if (g_api.SetConnectionEventCallback) g_api.SetConnectionEventCallback(NULL);
     PB_UnloadDirect(&g_api);
 }
 

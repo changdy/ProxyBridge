@@ -7,6 +7,7 @@
 #define PB_API_H
 
 #include <windows.h>
+#include "../../src/pb_connection_event.h"
 
 // enums (must match ProxyBridge.h)
 typedef enum { PB_PROXY_HTTP = 0, PB_PROXY_SOCKS5 = 1 } PBProxyType;
@@ -55,6 +56,7 @@ typedef UINT32 (*PFN_GetRulePosition)(UINT32);
 typedef void   (*PFN_SetLogCallback)(PBLogCallback);
 typedef void   (*PFN_SetConnectionCallback)(PBConnectionCallback);
 typedef void   (*PFN_SetConnectionCallbackEx)(PBConnectionCallbackEx);
+typedef void   (*PFN_SetConnectionEventCallback)(PBConnectionEventCallback);
 typedef void   (*PFN_SetTrafficLoggingEnabled)(BOOL);
 typedef void   (*PFN_SetEnabled)(BOOL);
 typedef void   (*PFN_SetLogEveryConnection)(BOOL);
@@ -81,6 +83,7 @@ typedef struct {
     PFN_SetLogCallback            SetLogCallback;
     PFN_SetConnectionCallback     SetConnectionCallback;
     PFN_SetConnectionCallbackEx   SetConnectionCallbackEx;
+    PFN_SetConnectionEventCallback SetConnectionEventCallback;
     PFN_SetTrafficLoggingEnabled  SetTrafficLoggingEnabled;
     PFN_SetEnabled                SetEnabled;
     PFN_SetLogEveryConnection     SetLogEveryConnection;
@@ -138,6 +141,7 @@ static BOOL PB_LoadDirect(PBApi* api)
     #undef PB_BIND
 
     api->SetConnectionCallbackEx = (PFN_SetConnectionCallbackEx)(void*)GetProcAddress(api->dll, "ProxyBridge_SetConnectionCallbackEx");
+    api->SetConnectionEventCallback = (PFN_SetConnectionEventCallback)(void*)GetProcAddress(api->dll, "ProxyBridge_SetConnectionEventCallback");
     return TRUE;
 }
 

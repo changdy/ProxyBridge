@@ -6,10 +6,10 @@
 enum { CONN_TIME, CONN_NAME, CONN_PID, CONN_PATH, CONN_ADDRESS, CONN_DOMAIN, CONN_MODE };
 
 typedef struct {
-    UINT64 time, sequence;
+    UINT64 time, sequence, eventId;
     DWORD pid;
     UINT16 port;
-    BOOL udp;
+    BOOL udp, domainUpdate;
     PBRuleAction action;
     int family;
     BYTE address[16];
@@ -212,6 +212,23 @@ static int ConnFlush(void)
     for (int i = 0; i < count; i++)
     {
         ConnRow* row = batch[i];
+        if (row->domainUpdate)
+        {
+            // The matching row is usually near the end, since only the first TCP bytes are watched.
+            for (int j = g_connCount - 1; j >= 0; j--)
+            {
+                ConnRow* previous = g_connRows[(g_connHead + j) % LOG_MAX_LINES];
+                if (previous->eventId != row->eventId) continue;
+                if (_wcsicmp(previous->domain, row->domain) != 0)
+                {
+                    lstrcpynW(previous->domain, row->domain, ARRAYSIZE(previous->domain));
+                    changed = TRUE;
+                }
+                break;
+            }
+            free(row);
+            continue;
+        }
         wchar_t port[8]; _snwprintf_s(port, ARRAYSIZE(port), _TRUNCATE, L"%u", row->port);
         const wchar_t* action = row->action == PB_ACTION_DIRECT ? L"Direct" : row->action == PB_ACTION_BLOCK ? L"Blocked" : L"Proxy";
         if (!PassesLogFilters(row->name, row->ip, port, row->udp ? L"UDP" : L"TCP", action))
@@ -255,34 +272,8 @@ static void ConnReadLegacyPath(ConnRow* row)
     CloseHandle(process);
 }
 
-static void PBConnCbEx(const char* proc, DWORD pid, const char* ip, unsigned short port, const char* info,
-                       const char* path, const char* domain, UINT64 timestamp)
+static void ConnQueueRow(ConnRow* row)
 {
-    if (!g_trafficLog) return;
-    ConnRow* row = (ConnRow*)calloc(1, sizeof(*row));
-    if (!row) return;
-    BOOL legacy = timestamp == 0;
-    if (legacy)
-    {
-        FILETIME ft;
-        GetSystemTimeAsFileTime(&ft);
-        timestamp = ((UINT64)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
-    }
-    row->time = timestamp;
-    row->pid = pid;
-    row->port = port;
-    ConnReadText(proc, row->name, ARRAYSIZE(row->name));
-    ConnReadText(ip, row->ip, ARRAYSIZE(row->ip));
-    ConnReadText(info, row->info, ARRAYSIZE(row->info));
-    ConnReadText(path, row->path, ARRAYSIZE(row->path));
-    ConnReadText(domain, row->domain, ARRAYSIZE(row->domain));
-    if (legacy && !row->path[0]) ConnReadLegacyPath(row);
-    int family = wcschr(row->ip, L':') ? AF_INET6 : AF_INET;
-    if (InetPtonW(family, row->ip, row->address) == 1) row->family = family;
-    row->udp = info && strstr(info, "(UDP)") != NULL;
-    row->action = info && _strnicmp(info, "Direct", 6) == 0 ? PB_ACTION_DIRECT :
-                  info && _strnicmp(info, "Block", 5) == 0 ? PB_ACTION_BLOCK : PB_ACTION_PROXY;
-
     AcquireSRWLockExclusive(&g_connLock);
     if (g_connAccepting && g_connPendCount < LOG_PEND_MAX)
     {
@@ -291,6 +282,52 @@ static void PBConnCbEx(const char* proc, DWORD pid, const char* ip, unsigned sho
     }
     ReleaseSRWLockExclusive(&g_connLock);
     free(row);
+}
+
+static void PBConnEvent(const PBConnectionEvent* event)
+{
+    if (!g_trafficLog || (event->domain_update && (!event->id || !event->domain || !event->domain[0]))) return;
+    ConnRow* row = (ConnRow*)calloc(1, sizeof(*row));
+    if (!row) return;
+    row->eventId = event->id;
+    row->domainUpdate = event->domain_update;
+    ConnReadText(event->domain, row->domain, ARRAYSIZE(row->domain));
+    if (row->domainUpdate)
+    {
+        if (row->domain[0]) ConnQueueRow(row); else free(row);
+        return;
+    }
+    row->time = event->timestamp;
+    BOOL legacy = row->time == 0;
+    if (legacy)
+    {
+        FILETIME ft;
+        GetSystemTimeAsFileTime(&ft);
+        row->time = ((UINT64)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+    }
+    row->pid = event->pid;
+    row->port = event->port;
+    ConnReadText(event->process, row->name, ARRAYSIZE(row->name));
+    ConnReadText(event->ip, row->ip, ARRAYSIZE(row->ip));
+    ConnReadText(event->info, row->info, ARRAYSIZE(row->info));
+    ConnReadText(event->path, row->path, ARRAYSIZE(row->path));
+    if (legacy && !row->path[0]) ConnReadLegacyPath(row);
+    int family = wcschr(row->ip, L':') ? AF_INET6 : AF_INET;
+    if (InetPtonW(family, row->ip, row->address) == 1) row->family = family;
+    const char* info = event->info;
+    row->udp = info && strstr(info, "(UDP)") != NULL;
+    row->action = info && _strnicmp(info, "Direct", 6) == 0 ? PB_ACTION_DIRECT :
+                  info && _strnicmp(info, "Block", 5) == 0 ? PB_ACTION_BLOCK : PB_ACTION_PROXY;
+    ConnQueueRow(row);
+}
+
+static void PBConnCbEx(const char* proc, DWORD pid, const char* ip, unsigned short port, const char* info,
+                       const char* path, const char* domain, UINT64 timestamp)
+{
+    PBConnectionEvent event = {0};
+    event.timestamp = timestamp; event.pid = pid; event.port = port;
+    event.process = proc; event.ip = ip; event.info = info; event.path = path; event.domain = domain;
+    PBConnEvent(&event);
 }
 
 static void PBConnCb(const char* proc, DWORD pid, const char* ip, unsigned short port, const char* info)

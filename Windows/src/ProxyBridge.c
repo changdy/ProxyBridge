@@ -75,27 +75,94 @@ UINT16 g_local_relay_port = LOCAL_PROXY_PORT;
 LogCallback g_log_callback = NULL;
 ConnectionCallback g_connection_callback = NULL;
 static ConnectionCallbackEx g_connection_callback_ex = NULL;
+static PBConnectionEventCallback g_connection_event_callback = NULL;
+static DECLSPEC_ALIGN(8) volatile LONG64 g_connection_event_id = 0;
+
+// Metadata updates use the maintenance thread so publishing a name never delays forwarding
+// the packet that supplied it. The bounded queue may drop updates during a logging burst.
+typedef struct { UINT64 id; char domain[256]; } DomainUpdate;
+static DomainUpdate g_domain_updates[512];
+static int g_domain_update_count;
+static SRWLOCK g_domain_update_lock = SRWLOCK_INIT;
+
+static void FlushDomainUpdates(BOOL publish)
+{
+    static DomainUpdate pending[ARRAYSIZE(g_domain_updates)];
+    AcquireSRWLockExclusive(&g_domain_update_lock);
+    int count = publish ? g_domain_update_count : 0;
+    memcpy(pending, g_domain_updates, (size_t)count * sizeof(pending[0]));
+    g_domain_update_count = 0;
+    ReleaseSRWLockExclusive(&g_domain_update_lock);
+    for (int i = 0; i < count && running && g_traffic_logging_enabled; i++)
+    {
+        PBConnectionEventCallback callback = g_connection_event_callback;
+        if (!callback) break;
+        PBConnectionEvent event = {0};
+        event.id = pending[i].id; event.domain_update = TRUE; event.domain = pending[i].domain;
+        callback(&event);
+    }
+}
 
 static BOOL HasConnectionCallback(void)
 {
-    return g_connection_callback != NULL || g_connection_callback_ex != NULL;
+    return g_connection_callback != NULL || g_connection_callback_ex != NULL || g_connection_event_callback != NULL;
 }
 
-static void NotifyConnection(const char* process, DWORD pid, const char* ip, UINT16 port,
-                             const char* info, UINT32 dest4, const UINT8* dest6)
+static UINT64 NotifyConnection(const char* process, DWORD pid, const char* ip, UINT16 port,
+                               const char* info, UINT32 dest4, const UINT8* dest6)
 {
     const char* name = extract_filename(process);
-    if (g_connection_callback_ex)
+    PBConnectionEventCallback callback = g_connection_event_callback;
+    UINT64 id = 0;
+    if (g_connection_callback_ex || callback)
     {
         char domain[256] = "";
         FILETIME time;
         GetSystemTimeAsFileTime(&time);
         if (dest6) dns_cache_lookup_v6(dest6, domain, sizeof(domain));
         else       dns_cache_lookup(dest4, domain, sizeof(domain));
-        g_connection_callback_ex(name, pid, ip, port, info, name != process ? process : "", domain,
-                                 ((UINT64)time.dwHighDateTime << 32) | time.dwLowDateTime);
+        UINT64 timestamp = ((UINT64)time.dwHighDateTime << 32) | time.dwLowDateTime;
+        const char* path = name != process ? process : "";
+        if (callback)
+        {
+            PBConnectionEvent event = {0};
+            id = (UINT64)InterlockedIncrement64(&g_connection_event_id);
+            event.id = id; event.timestamp = timestamp;
+            event.pid = pid; event.port = port;
+            event.process = name; event.ip = ip; event.info = info; event.path = path; event.domain = domain;
+            callback(&event);
+        }
+        if (g_connection_callback_ex) g_connection_callback_ex(name, pid, ip, port, info, path, domain, timestamp);
     }
     if (g_connection_callback) g_connection_callback(name, pid, ip, port, info);
+    return id;
+}
+
+static void ObserveTcpDomain(const WINDIVERT_TCPHDR* tcp, const UINT8* source, const UINT8* dest, UINT8 address_size,
+                             const UINT8* payload, UINT payload_len)
+{
+    char domain[256];
+    UINT64 id = domain_watch_data(ntohs(tcp->SrcPort), ntohs(tcp->DstPort), source, dest, address_size,
+                                  ntohl(tcp->SeqNum) + (tcp->Syn != 0), payload, payload_len,
+                                  tcp->Fin || tcp->Rst, domain);
+    if (id && TryAcquireSRWLockExclusive(&g_domain_update_lock))
+    {
+        if (g_domain_update_count < ARRAYSIZE(g_domain_updates))
+        {
+            DomainUpdate* update = &g_domain_updates[g_domain_update_count++];
+            update->id = id;
+            strcpy_s(update->domain, sizeof(update->domain), domain);
+        }
+        ReleaseSRWLockExclusive(&g_domain_update_lock);
+    }
+}
+
+static void WatchTcpDomain(UINT64 id, RuleAction action, const WINDIVERT_TCPHDR* tcp, const UINT8* source,
+                           const UINT8* dest, UINT8 address_size, const UINT8* payload, UINT payload_len)
+{
+    if (!id || !g_traffic_logging_enabled || action == RULE_ACTION_BLOCK) return;
+    domain_watch_start(id, ntohs(tcp->SrcPort), ntohs(tcp->DstPort), source, dest, address_size, ntohl(tcp->SeqNum) + 1);
+    if (payload_len) ObserveTcpDomain(tcp, source, dest, address_size, payload, payload_len);
 }
 
 char  *g_pidtbl_buf = NULL;
@@ -224,6 +291,17 @@ DWORD WINAPI packet_processor(LPVOID arg)
         if (udp_header && (!addr.Outbound || addr.Loopback) && udp_header->SrcPort == htons(53) &&
             udp_header->DstPort != htons(LOCAL_UDP_RELAY_PORT))
             snoop_dns_response((const UINT8*)payload, (int)payload_len);
+
+        if (tcp_header && addr.Outbound && !tcp_header->Syn && (payload_len || tcp_header->Fin || tcp_header->Rst) &&
+            g_domain_watch_ports[ntohs(tcp_header->SrcPort)])
+        {
+            if (ip_header)
+                ObserveTcpDomain(tcp_header, (const UINT8*)&ip_header->SrcAddr, (const UINT8*)&ip_header->DstAddr, 4,
+                                 (const UINT8*)payload, payload_len);
+            else if (ipv6_header)
+                ObserveTcpDomain(tcp_header, (const UINT8*)ipv6_header->SrcAddr, (const UINT8*)ipv6_header->DstAddr, 16,
+                                 (const UINT8*)payload, payload_len);
+        }
 
         if (ip_header == NULL)
         {
@@ -531,7 +609,9 @@ DWORD WINAPI packet_processor(LPVOID arg)
                             else
                                 snprintf(proxy_info, sizeof(proxy_info), "Blocked");
 
-                            NotifyConnection(process_name, pid6, dest_ip_str, dp, proxy_info, 0, d6);
+                            UINT64 id = NotifyConnection(process_name, pid6, dest_ip_str, dp, proxy_info, 0, d6);
+                            WatchTcpDomain(id, action6, tcp_header, (const UINT8*)ipv6_header->SrcAddr, d6, 16,
+                                           (const UINT8*)payload, payload_len);
 
                             if (g_traffic_logging_enabled)
                                 add_logged_connection(pid6, v6key, dp, action6);
@@ -965,7 +1045,9 @@ DWORD WINAPI packet_processor(LPVOID arg)
                                 snprintf(proxy_info, sizeof(proxy_info), "Blocked");
                             }
 
-                            NotifyConnection(process_name, pid, dest_ip_str, orig_dest_port, proxy_info, orig_dest_ip, NULL);
+                            UINT64 id = NotifyConnection(process_name, pid, dest_ip_str, orig_dest_port, proxy_info, orig_dest_ip, NULL);
+                            WatchTcpDomain(id, action, tcp_header, (const UINT8*)&src_ip, (const UINT8*)&orig_dest_ip, 4,
+                                           (const UINT8*)payload, payload_len);
 
                             if (g_traffic_logging_enabled)
                             {
@@ -1130,18 +1212,27 @@ PROXYBRIDGE_API void ProxyBridge_SetConnectionCallbackEx(ConnectionCallbackEx ca
     g_connection_callback_ex = callback;
 }
 
+PROXYBRIDGE_API void ProxyBridge_SetConnectionEventCallback(PBConnectionEventCallback callback)
+{
+    g_connection_event_callback = callback;
+}
+
 PROXYBRIDGE_API void ProxyBridge_SetTrafficLoggingEnabled(BOOL enable)
 {
     g_traffic_logging_enabled = enable;
     if (!enable)
     {
         clear_logged_connections();
+        domain_watch_cleanup(TRUE);
+        FlushDomainUpdates(FALSE);
     }
 }
 
 PROXYBRIDGE_API void ProxyBridge_ClearConnectionLogs(void)
 {
     clear_logged_connections();
+    domain_watch_cleanup(TRUE);
+    FlushDomainUpdates(FALSE);
     log_message("Connection logs cleared");
 }
 
@@ -1152,12 +1243,17 @@ DWORD WINAPI cleanup_worker(LPVOID arg)
     {
         // 30 seconds, but in short slices: ProxyBridge_Stop() only waits briefly for this thread, and a
         // thread still sleeping inside the DLL when it is unloaded would crash the host process.
-        for (int i = 0; i < 300 && running; i++) Sleep(100);
+        for (int i = 0; i < 300 && running; i++)
+        {
+            Sleep(100);
+            if (g_connection_event_callback) FlushDomainUpdates(TRUE);
+        }
         if (running)
         {
             cleanup_stale_connections();
             cleanup_stale_pid_cache();
             cleanup_stale_dns_cache();
+            domain_watch_cleanup(FALSE);
         }
     }
     return 0;
@@ -1455,6 +1551,8 @@ PROXYBRIDGE_API BOOL ProxyBridge_Stop(void)
         CloseHandle(cleanup_thread);
         cleanup_thread = NULL;
     }
+    domain_watch_cleanup(TRUE);
+    FlushDomainUpdates(FALSE);
 
     if (udp_relay_thread != NULL)
     {

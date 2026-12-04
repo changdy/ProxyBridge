@@ -1208,7 +1208,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
     g_api.SetLogEveryConnection(g_logEvery);
     g_api.SetEnabled(g_proxyEnabled);
     g_api.SetLogCallback(PBLogCb);
-    if (g_api.SetConnectionCallbackEx) g_api.SetConnectionCallbackEx(PBConnCbEx);
+    if (g_api.SetConnectionEventCallback) g_api.SetConnectionEventCallback(PBConnEvent);
+    else if (g_api.SetConnectionCallbackEx) g_api.SetConnectionCallbackEx(PBConnCbEx);
     else g_api.SetConnectionCallback(PBConnCb);
     ApplyConfigs();
     g_started = g_api.Start();
