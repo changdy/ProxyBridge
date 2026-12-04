@@ -50,7 +50,8 @@ enum {
 
 enum {
     PBEVT_LOG = 1,            // str message
-    PBEVT_CONN,               // str process, u32 pid, str ip, u32 port, str info
+    PBEVT_CONN,               // str process, u32 pid, str ip, u32 port, str info;
+                              // optional tail: str path, str domain, u32 timeLo, u32 timeHi (UTC FILETIME)
     PBEVT_TEST_LINE,          // str line
     PBEVT_TEST_DONE           // u32 result (int)
 };

@@ -10,7 +10,6 @@ static void CreateDarkBrushes(void)
 {
     g_brBg     = CreateSolidBrush(C_BG);
     g_brPanel  = CreateSolidBrush(C_PANEL);
-    g_brTab    = CreateSolidBrush(C_TAB);
     g_brTabSel = CreateSolidBrush(C_TABSEL);
     g_brTabHot = CreateSolidBrush(C_TABHOT);
     g_brAccent = CreateSolidBrush(C_ACCENT);
@@ -118,18 +117,74 @@ static INT_PTR DlgCtlColor(WPARAM wp)
     case WM_CTLCOLORDLG: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX:      \
     case WM_CTLCOLORBTN: case WM_CTLCOLORSTATIC: return DlgCtlColor(wp)
 
-// Subclass the tab control: dark background fill + hovered-tab tracking (owner-draw needs it).
+static void DrawMainClearButton(const DRAWITEMSTRUCT* item)
+{
+    HDC dc = item->hDC;
+    RECT rect = item->rcItem;
+    FillRect(dc, &rect, g_brBg);
+    HBRUSH background = (item->itemState & ODS_SELECTED) ? g_brTabSel : g_brTabHot;
+    HGDIOBJ brush = SelectObject(dc, background);
+    HGDIOBJ pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, Sc(6), Sc(6));
+    SelectObject(dc, pen);
+    SelectObject(dc, brush);
+
+    wchar_t text[96] = {0}; GetWindowTextW(item->hwndItem, text, ARRAYSIZE(text));
+    HGDIOBJ font = SelectObject(dc, g_hUi);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, (item->itemState & ODS_DISABLED) ? C_DIM : RGB(255, 255, 255));
+    DrawTextW(dc, text, -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (item->itemState & ODS_FOCUS) { InflateRect(&rect, -Sc(3), -Sc(3)); DrawFocusRect(dc, &rect); }
+    SelectObject(dc, font);
+}
+
+// Draw the strip using the native tab rectangles and leave selection and input to the control.
+static void PaintMainTabs(HWND h, HDC dc)
+{
+    RECT strip; GetClientRect(h, &strip);
+    FillRect(dc, &strip, g_brBg);
+    HGDIOBJ font = SelectObject(dc, g_hUi);
+    SetBkMode(dc, TRANSPARENT);
+    int selected = TabCtrl_GetCurSel(h);
+    int count = TabCtrl_GetItemCount(h);
+    for (int i = 0; i < count; i++)
+    {
+        RECT tab;
+        if (!TabCtrl_GetItemRect(h, i, &tab)) continue;
+        BOOL active = i == selected;
+        BOOL hot = i == g_tabHot;
+        if (active || hot) FillRect(dc, &tab, active ? g_brTabSel : g_brTabHot);
+        if (active && tab.right - tab.left > Sc(24))
+        {
+            RECT indicator = { tab.left + Sc(12), tab.bottom - Sc(2), tab.right - Sc(12), tab.bottom };
+            FillRect(dc, &indicator, g_brAccent);
+        }
+        wchar_t text[64] = {0};
+        TCITEMW item = {0}; item.mask = TCIF_TEXT; item.pszText = text; item.cchTextMax = ARRAYSIZE(text);
+        TabCtrl_GetItem(h, i, &item);
+        SetTextColor(dc, active ? RGB(255, 255, 255) : hot ? C_TEXT : RGB(0x9E, 0x9E, 0x9E));
+        DrawTextW(dc, text, -1, &tab, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        if (active && GetFocus() == h) { InflateRect(&tab, -Sc(4), -Sc(4)); DrawFocusRect(dc, &tab); }
+    }
+    SelectObject(dc, font);
+}
+
 static LRESULT CALLBACK TabSubProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR ref)
 {
     (void)id; (void)ref;
     switch (m)
     {
-    case WM_ERASEBKGND:
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT:
     {
-        RECT rc; GetClientRect(h, &rc);
-        FillRect((HDC)w, &rc, g_brPanel);
-        return 1;
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        PaintMainTabs(h, dc);
+        EndPaint(h, &ps);
+        return 0;
     }
+    case WM_PRINTCLIENT: PaintMainTabs(h, (HDC)w); return 0;
+    case WM_SETFOCUS: case WM_KILLFOCUS: InvalidateRect(h, NULL, FALSE); break;
     case WM_MOUSEMOVE:
     {
         TCHITTESTINFO ht; ht.pt.x = GET_X_LPARAM(l); ht.pt.y = GET_Y_LPARAM(l); ht.flags = 0;

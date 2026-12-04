@@ -3,8 +3,7 @@
 // Drives ProxyBridgeCore.dll and reads/writes %APPDATA%\ProxyBridge settings.json +
 // *.pbprofile files.
 //
-// Threading: DLL log/connection callbacks fire on native threads; each formats a line and
-// PostMessage()s a heap wide-string to the UI thread, which appends it and frees it.
+// DLL and service callbacks queue activity lines and connection records for the UI timer.
 
 #ifndef UNICODE
 #define UNICODE
@@ -13,6 +12,8 @@
 #define _UNICODE
 #endif
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <windowsx.h>
 #include <tlhelp32.h>
@@ -39,22 +40,22 @@
 #pragma comment(lib, "uuid.lib")
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "uxtheme.lib")
+#pragma comment(lib, "ws2_32.lib")
 
 // dark theme
 #define C_BG      RGB(0x1E, 0x1E, 0x1E)   // window / edit background
 #define C_PANEL   RGB(0x25, 0x25, 0x26)   // strip background
 #define C_TEXT    RGB(0xD4, 0xD4, 0xD4)
 #define C_DIM     RGB(0x8A, 0x8A, 0x8A)
-#define C_TAB     RGB(0x2D, 0x2D, 0x30)   // inactive tab
-#define C_TABSEL  RGB(0x1E, 0x1E, 0x1E)   // active tab (matches content)
+#define C_TABSEL  RGB(0x2D, 0x2D, 0x30)   // selected tab
 #define C_TABHOT  RGB(0x3E, 0x3E, 0x42)   // hovered tab
-#define C_ACCENT  RGB(0x00, 0x7A, 0xCC)   // active-tab top strip
+#define C_ACCENT  RGB(0x00, 0x7A, 0xCC)   // selected-tab indicator
 #define C_MENU    RGB(0x2D, 0x2D, 0x30)
 #define C_MENUHOT RGB(0x3E, 0x3E, 0x46)
 #define C_LINE    RGB(0x3F, 0x3F, 0x46)
 #define C_WARN    RGB(0xD7, 0xA5, 0x22)   // amber hint for the UDP note
 
-static HBRUSH g_brBg, g_brPanel, g_brTab, g_brTabSel, g_brTabHot, g_brAccent, g_brMenu, g_brMenuHot;
+static HBRUSH g_brBg, g_brPanel, g_brTabSel, g_brTabHot, g_brAccent, g_brMenu, g_brMenuHot;
 static int    g_tabHot = -1;   // hovered tab index (owner-draw)
 
 // Undocumented immersive-menu messages (as used by Windows Terminal's dark-mode shim).
@@ -109,7 +110,7 @@ typedef struct {
     int      pendCount;
     CRITICAL_SECTION lock;
 } LogStore;
-static LogStore g_connStore, g_actStore;
+static LogStore g_actStore;
 #define TIMER_LOG 1                // batched log-flush timer
 static int g_idleTicks = 0;        // consecutive idle flushes (for working-set trim)
 static HFONT     g_hMono, g_hUi;
@@ -166,6 +167,7 @@ static const wchar_t* ProtoName(int i)  { return i == 1 ? L"UDP" : i == 2 ? L"BO
 
 // log panel + connection filters (split out)
 #include "ui/logview.h"
+#include "ui/connections.h"
 #include "ui/flows.h"
 
 // forward decls
@@ -203,32 +205,6 @@ static void PBLogCb(const char* message)
     wchar_t* line = (wchar_t*)malloc(n * sizeof(wchar_t));
     if (line) { _snwprintf_s(line, n, _TRUNCATE, L"%s%s\r\n", ts, body); LogStoreQueue(&g_actStore, line); }
     free(body);
-}
-
-static void PBConnCb(const char* proc, DWORD pid, const char* ip, unsigned short port, const char* info)
-{
-    if (!g_hMain || !g_trafficLog) return;
-    wchar_t *wp = U2Wdup(proc), *wi = U2Wdup(ip), *wf = U2Wdup(info);
-    // Connection-log filters: derive protocol/action from the proxy_info and drop non-matches.
-    if (g_fltCount > 0)
-    {
-        wchar_t wport[16]; _snwprintf_s(wport, 16, _TRUNCATE, L"%u", port);
-        const wchar_t* proto  = (info && strstr(info, "(UDP)")) ? L"UDP" : L"TCP";
-        const wchar_t* action = (info && _strnicmp(info, "Direct", 6) == 0) ? L"Direct"
-                              : (info && _strnicmp(info, "Block",  5) == 0) ? L"Blocked" : L"Proxy";
-        if (!PassesLogFilters(wp ? wp : L"", wi ? wi : L"", wport, proto, action))
-        { free(wp); free(wi); free(wf); return; }
-    }
-    wchar_t ts[16]; GetTimePrefix(ts, 16);
-    size_t n = 64 + (wp ? wcslen(wp) : 0) + (wi ? wcslen(wi) : 0) + (wf ? wcslen(wf) : 0);
-    wchar_t* line = (wchar_t*)malloc(n * sizeof(wchar_t));
-    if (line)
-    {
-        _snwprintf_s(line, n, _TRUNCATE, L"%s%s (PID:%lu) -> %s:%u  via %s\r\n",
-                   ts, wp ? wp : L"?", pid, wi ? wi : L"?", port, wf ? wf : L"?");
-        LogStoreQueue(&g_connStore, line);
-    }
-    free(wp); free(wi); free(wf);
 }
 
 // profile apply / persist
@@ -438,6 +414,8 @@ static void RelocalizeUI(HWND hwnd)
     ti.pszText = (LPWSTR)T(S_TAB_ACT);  TabCtrl_SetItem(g_hTab, 1, &ti);
     ti.pszText = (LPWSTR)T(S_TAB_FLOWS); TabCtrl_SetItem(g_hTab, 2, &ti);
     FlowsSetColumns();
+    ConnSetColumns();
+    ConnRebuild(ConnSelected());
     SetWindowTextW(g_hFlowsClear, T(S_FL_CLEAR));
     // The tab strip, the Clear buttons and the search cue banners all carry localized
     // text too - refresh them here so a language switch updates them without a restart.
@@ -504,7 +482,8 @@ static void ApplyZoom(HWND hwnd)
     HFONT oUi = g_hUi, oMono = g_hMono, oIcon = g_hIcon;
     MakeFonts();
     SendMessageW(g_hTab,        WM_SETFONT, (WPARAM)g_hUi,   TRUE);
-    SendMessageW(g_hConnLog,    WM_SETFONT, (WPARAM)g_hMono, TRUE);
+    SendMessageW(g_hConnLog,    WM_SETFONT, (WPARAM)g_hUi, TRUE);
+    ConnScaleIcons();
     SendMessageW(g_hActLog,     WM_SETFONT, (WPARAM)g_hMono, TRUE);
     SendMessageW(g_hFlows,      WM_SETFONT, (WPARAM)g_hUi,   TRUE);
     SendMessageW(g_hFlowsClear, WM_SETFONT, (WPARAM)g_hUi,   TRUE);
@@ -556,22 +535,25 @@ static LRESULT CALLBACK ZoomSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PT
 static void LayoutMain(HWND hwnd)
 {
     RECT rc; GetClientRect(hwnd, &rc);
-    int tabTop = Sc(6), tabH = Sc(32);       // small gap below the menu bar
-    MoveWindow(g_hTab, 0, tabTop, rc.right, tabH, TRUE);
-    int top = tabTop + tabH + Sc(6);
-    int barH = Sc(30), clearW = Sc(130), gap = Sc(6);
-    int searchW = rc.right - 4 - clearW - gap - 4;
-    int logTop = top + barH + 4;
-    int logH = rc.bottom - logTop - 4; if (logH < 0) logH = 0;
-    // search box + Clear button row, then the log below (both tabs share the same rect)
-    MoveWindow(g_hConnSearch, 4, top, searchW, barH - 6, TRUE);
-    MoveWindow(g_hActSearch,  4, top, searchW, barH - 6, TRUE);
-    MoveWindow(g_hConnClear,  4 + searchW + gap, top - 1, clearW, barH - 2, TRUE);
-    MoveWindow(g_hActClear,   4 + searchW + gap, top - 1, clearW, barH - 2, TRUE);
-    MoveWindow(g_hConnLog, 2, logTop, rc.right - 4, logH, TRUE);
-    MoveWindow(g_hActLog,  2, logTop, rc.right - 4, logH, TRUE);
-    MoveWindow(g_hFlowsClear, 4, top - 1, clearW, barH - 2, TRUE);
-    MoveWindow(g_hFlows, 2, logTop, rc.right - 4, logH, TRUE);
+    int inset = Sc(8), tabTop = Sc(4), tabH = Sc(40);
+    int panelW = max(0, rc.right - 2 * inset);
+    TabCtrl_SetPadding(g_hTab, Sc(16), Sc(8));
+    MoveWindow(g_hTab, inset, tabTop, panelW, tabH, TRUE);
+    int top = tabTop + tabH + inset;
+    int barH = Sc(32), clearW = min(Sc(130), panelW);
+    int clearX = inset + panelW - clearW;
+    int searchW = max(0, clearX - 2 * inset);
+    int logTop = top + barH + inset;
+    int logH = max(0, rc.bottom - logTop - inset);
+
+    MoveWindow(g_hConnSearch, inset, top, searchW, barH, TRUE);
+    MoveWindow(g_hActSearch,  inset, top, searchW, barH, TRUE);
+    MoveWindow(g_hConnClear, clearX, top, clearW, barH, TRUE);
+    MoveWindow(g_hActClear,  clearX, top, clearW, barH, TRUE);
+    MoveWindow(g_hFlowsClear, inset, top, clearW, barH, TRUE);
+    MoveWindow(g_hConnLog, inset, logTop, panelW, logH, TRUE);
+    MoveWindow(g_hActLog,  inset, logTop, panelW, logH, TRUE);
+    MoveWindow(g_hFlows,   inset, logTop, panelW, logH, TRUE);
 }
 static void SelectTab(int idx)
 {
@@ -582,6 +564,7 @@ static void SelectTab(int idx)
     FlowsActivate(g_hMain, idx == 2);
     ShowWindow(g_hConnLog, c); ShowWindow(g_hConnSearch, c); ShowWindow(g_hConnClear, c);
     ShowWindow(g_hActLog,  a); ShowWindow(g_hActSearch,  a); ShowWindow(g_hActClear,  a);
+    InvalidateRect(g_hTab, NULL, FALSE);
 }
 static void SyncMenuChecks(HWND hwnd)
 {
@@ -681,31 +664,30 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         ChangeWindowMessageFilterEx(hwnd, g_wmTaskbarCreated, MSGFLT_ALLOW, NULL);
         MakeFonts();
         g_hTab = CreateWindowExW(0, WC_TABCONTROLW, NULL,
-                                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | TCS_OWNERDRAWFIXED,
+                                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP,
                                  0, 0, 0, 0, hwnd, NULL, g_hInst, NULL);
         SendMessageW(g_hTab, WM_SETFONT, (WPARAM)g_hUi, TRUE);
         TCITEMW ti; ti.mask = TCIF_TEXT;
         ti.pszText = (LPWSTR)T(S_TAB_CONN); TabCtrl_InsertItem(g_hTab, 0, &ti);
         ti.pszText = (LPWSTR)T(S_TAB_ACT);  TabCtrl_InsertItem(g_hTab, 1, &ti);
         ti.pszText = (LPWSTR)T(S_TAB_FLOWS); TabCtrl_InsertItem(g_hTab, 2, &ti);
+        if (!ConnCreate(hwnd)) return -1;
         FlowsCreate(hwnd);
         SendMessageW(g_hFlows, WM_SETFONT, (WPARAM)g_hUi, TRUE);
-    SendMessageW(g_hFlowsClear, WM_SETFONT, (WPARAM)g_hUi, TRUE);
+        SendMessageW(g_hFlowsClear, WM_SETFONT, (WPARAM)g_hUi, TRUE);
 
         DWORD es = WS_CHILD | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER;
-        g_hConnLog = CreateWindowExW(0, L"EDIT", NULL, es | WS_VISIBLE, 0, 0, 0, 0, hwnd, NULL, g_hInst, NULL);
         g_hActLog  = CreateWindowExW(0, L"EDIT", NULL, es,               0, 0, 0, 0, hwnd, NULL, g_hInst, NULL);
-        SendMessageW(g_hConnLog, WM_SETFONT, (WPARAM)g_hMono, TRUE);
+        SendMessageW(g_hConnLog, WM_SETFONT, (WPARAM)g_hUi, TRUE);
         SendMessageW(g_hActLog,  WM_SETFONT, (WPARAM)g_hMono, TRUE);
-        SendMessageW(g_hConnLog, EM_SETLIMITTEXT, MAX_LOG_CHARS * 2, 0);
         SendMessageW(g_hActLog,  EM_SETLIMITTEXT, MAX_LOG_CHARS * 2, 0);
 
         // Per-tab search box + Clear button, one set per log.
         DWORD ss = WS_CHILD | ES_AUTOHSCROLL;
         g_hConnSearch = CreateWindowExW(0, L"EDIT", NULL, ss, 0,0,0,0, hwnd, (HMENU)IDC_CONN_SEARCH, g_hInst, NULL);
         g_hActSearch  = CreateWindowExW(0, L"EDIT", NULL, ss, 0,0,0,0, hwnd, (HMENU)IDC_ACT_SEARCH,  g_hInst, NULL);
-        g_hConnClear  = CreateWindowExW(0, L"BUTTON", T(S_BTN_CLEARLOGS), WS_CHILD | BS_PUSHBUTTON | WS_TABSTOP, 0,0,0,0, hwnd, (HMENU)IDC_CONN_CLEAR, g_hInst, NULL);
-        g_hActClear   = CreateWindowExW(0, L"BUTTON", T(S_BTN_CLEARLOGS), WS_CHILD | BS_PUSHBUTTON | WS_TABSTOP, 0,0,0,0, hwnd, (HMENU)IDC_ACT_CLEAR,  g_hInst, NULL);
+        g_hConnClear  = CreateWindowExW(0, L"BUTTON", T(S_BTN_CLEARLOGS), WS_CHILD | BS_OWNERDRAW | WS_TABSTOP, 0,0,0,0, hwnd, (HMENU)IDC_CONN_CLEAR, g_hInst, NULL);
+        g_hActClear   = CreateWindowExW(0, L"BUTTON", T(S_BTN_CLEARLOGS), WS_CHILD | BS_OWNERDRAW | WS_TABSTOP, 0,0,0,0, hwnd, (HMENU)IDC_ACT_CLEAR,  g_hInst, NULL);
         SendMessageW(g_hConnSearch, WM_SETFONT, (WPARAM)g_hUi, TRUE);
         SendMessageW(g_hActSearch,  WM_SETFONT, (WPARAM)g_hUi, TRUE);
         SendMessageW(g_hConnClear,  WM_SETFONT, (WPARAM)g_hUi, TRUE);
@@ -716,7 +698,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetWindowSubclass(g_hActLog,     ZoomSubclass, 1, (DWORD_PTR)hwnd);
         SetWindowSubclass(g_hConnSearch, ZoomSubclass, 1, (DWORD_PTR)hwnd);
         SetWindowSubclass(g_hActSearch,  ZoomSubclass, 1, (DWORD_PTR)hwnd);
-        LogStoreInit(&g_connStore, g_hConnLog);
         LogStoreInit(&g_actStore,  g_hActLog);
         SetTimer(hwnd, TIMER_LOG, 200, NULL);   // batch log updates ~5x/sec
 
@@ -728,7 +709,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             g_hMenuFont = CreateFontIndirectW(&ncm.lfMenuFont);
 
         // Dark theme: elevate to immersive dark mode, dark scrollbars on the log edits,
-        // and hover tracking for the owner-drawn tabs.
+        // and custom painting for the main tab strip.
         InitDarkMode(hwnd);
         SetWindowTheme(g_hConnLog, L"DarkMode_Explorer", NULL);
         SetWindowTheme(g_hActLog,  L"DarkMode_Explorer", NULL);
@@ -794,22 +775,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SelectObject(d->hDC, of);
             return TRUE;
         }
-        if (d->CtlType == ODT_TAB || d->hwndItem == g_hTab)
+        if (d->CtlType == ODT_BUTTON &&
+            (d->CtlID == IDC_CONN_CLEAR || d->CtlID == IDC_ACT_CLEAR || d->CtlID == IDC_FLOWS_CLEAR))
         {
-            BOOL sel = (d->itemState & ODS_SELECTED) != 0;
-            BOOL hot = ((int)d->itemID == g_tabHot);
-            FillRect(d->hDC, &d->rcItem, sel ? g_brTabSel : (hot ? g_brTabHot : g_brTab));
-            if (sel)
-            {
-                RECT top = d->rcItem; top.bottom = top.top + 2;
-                FillRect(d->hDC, &top, g_brAccent);
-            }
-            wchar_t txt[64] = {0};
-            TCITEMW ti; ti.mask = TCIF_TEXT; ti.pszText = txt; ti.cchTextMax = 64;
-            TabCtrl_GetItem(g_hTab, d->itemID, &ti);
-            SetBkMode(d->hDC, TRANSPARENT);
-            SetTextColor(d->hDC, sel ? C_TEXT : C_DIM);
-            DrawTextW(d->hDC, txt, -1, &d->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            DrawMainClearButton(d);
             return TRUE;
         }
         return 0;
@@ -874,6 +843,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_NOTIFY:
     {
         LPNMHDR nh = (LPNMHDR)lp;
+        if (nh->hwndFrom == g_hConnLog) return ConnNotify(lp);
         if (nh->hwndFrom == g_hFlows) return FlowsNotify(lp);
         if (nh->hwndFrom == g_hTab && nh->code == TCN_SELCHANGE) SelectTab(TabCtrl_GetCurSel(g_hTab));
         return 0;
@@ -882,7 +852,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == TIMER_FLOWS) { if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) FlowsPollAsync(); return 0; }   // only while the Live Connections tab is open
         if (wp == TIMER_LOG)
         {
-            int processed = LogStoreFlush(&g_connStore) + LogStoreFlush(&g_actStore);
+            int processed = ConnFlush() + LogStoreFlush(&g_actStore);
             // When traffic has been idle for a couple of seconds, hand freed pages back to the
             // OS so memory drops after a burst instead of staying pinned in the working set.
             if (processed == 0) { if (++g_idleTicks == 10) SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1); }
@@ -962,7 +932,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (DialogBoxW(g_hInst, MAKEINTRESOURCEW(IDD_FILTERS), hwnd, FiltersDlgProc))
             {
                 ApplyFilterSnapshot(); SaveActive();
-                LogStoreClear(&g_connStore);   // re-populate under the new filter set
+                ConnClear(FALSE);   // re-populate under the new filter set
             }
             return 0;
         case IDM_PROFILE_RENAME:
@@ -981,11 +951,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case IDM_LANG_EN: g_lang = 0; lstrcpynW(g_profile.language, L"en", 8); SaveActive(); RelocalizeUI(hwnd); return 0;
         case IDM_LANG_ZH: g_lang = 1; lstrcpynW(g_profile.language, L"zh", 8); SaveActive(); RelocalizeUI(hwnd); return 0;
-        case IDC_CONN_CLEAR: LogStoreClear(&g_connStore); if (g_api.ClearConnectionLogs) g_api.ClearConnectionLogs(); return 0;
+        case IDC_CONN_CLEAR: ConnClear(FALSE); if (g_api.ClearConnectionLogs) g_api.ClearConnectionLogs(); return 0;
         case IDC_ACT_CLEAR:  LogStoreClear(&g_actStore); return 0;
         case IDC_CONN_SEARCH:
             if (HIWORD(wp) == EN_CHANGE)
-            { GetWindowTextW(g_hConnSearch, g_connStore.filter, 128); LogStoreRebuild(&g_connStore); }
+            { GetWindowTextW(g_hConnSearch, g_connSearchText, ARRAYSIZE(g_connSearchText)); ConnRebuild(ConnSelected()); }
             return 0;
         case IDC_ACT_SEARCH:
             if (HIWORD(wp) == EN_CHANGE)
@@ -1050,11 +1020,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (g_closeToTray && !g_reallyExit) { ShowWindow(hwnd, SW_HIDE); return 0; }
         DestroyWindow(hwnd);
         return 0;
+    case WM_ENDSESSION:
+        if (wp && g_hConnLog) ConnSaveLayout();
+        return 0;
     case WM_DESTROY:
         if (g_api.Stop) g_api.Stop();
         TrayRemove();
         KillTimer(hwnd, TIMER_LOG);
-        LogStoreFree(&g_connStore);    // release buffered + pending log lines + the lock
+        if (g_hConnLog) { ConnSaveLayout(); ConnClear(TRUE); }
         LogStoreFree(&g_actStore);
         if (g_hMono) DeleteObject(g_hMono);
         if (g_hUi)   DeleteObject(g_hUi);
@@ -1062,7 +1035,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (g_hMenuFont) DeleteObject(g_hMenuFont);
         if (g_brBg)     DeleteObject(g_brBg);
         if (g_brPanel)  DeleteObject(g_brPanel);
-        if (g_brTab)    DeleteObject(g_brTab);
         if (g_brTabSel) DeleteObject(g_brTabSel);
         if (g_brTabHot) DeleteObject(g_brTabHot);
         if (g_brAccent) DeleteObject(g_brAccent);
@@ -1236,7 +1208,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
     g_api.SetLogEveryConnection(g_logEvery);
     g_api.SetEnabled(g_proxyEnabled);
     g_api.SetLogCallback(PBLogCb);
-    g_api.SetConnectionCallback(PBConnCb);
+    if (g_api.SetConnectionCallbackEx) g_api.SetConnectionCallbackEx(PBConnCbEx);
+    else g_api.SetConnectionCallback(PBConnCb);
     ApplyConfigs();
     g_started = g_api.Start();
     if (g_started) { ApplyRules(); LogStoreAdd(&g_actStore, T(S_STARTED)); }

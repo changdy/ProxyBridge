@@ -34,6 +34,9 @@ typedef void (*PBLogCallback)(const char* message);
 typedef void (*PBConnectionCallback)(const char* process_name, DWORD pid,
                                      const char* dest_ip, unsigned short dest_port,
                                      const char* proxy_info);
+typedef void (*PBConnectionCallbackEx)(const char* process_name, DWORD pid, const char* dest_ip,
+                                      unsigned short dest_port, const char* proxy_info,
+                                      const char* process_path, const char* dest_domain, UINT64 timestamp);
 
 // exported function pointer typedefs
 typedef UINT32 (*PFN_AddProxyConfig)(PBProxyType, const char*, unsigned short, const char*, const char*, BOOL);
@@ -51,6 +54,7 @@ typedef BOOL   (*PFN_MoveRuleToPosition)(UINT32, UINT32);
 typedef UINT32 (*PFN_GetRulePosition)(UINT32);
 typedef void   (*PFN_SetLogCallback)(PBLogCallback);
 typedef void   (*PFN_SetConnectionCallback)(PBConnectionCallback);
+typedef void   (*PFN_SetConnectionCallbackEx)(PBConnectionCallbackEx);
 typedef void   (*PFN_SetTrafficLoggingEnabled)(BOOL);
 typedef void   (*PFN_SetEnabled)(BOOL);
 typedef void   (*PFN_SetLogEveryConnection)(BOOL);
@@ -76,6 +80,7 @@ typedef struct {
     PFN_GetRulePosition           GetRulePosition;
     PFN_SetLogCallback            SetLogCallback;
     PFN_SetConnectionCallback     SetConnectionCallback;
+    PFN_SetConnectionCallbackEx   SetConnectionCallbackEx;
     PFN_SetTrafficLoggingEnabled  SetTrafficLoggingEnabled;
     PFN_SetEnabled                SetEnabled;
     PFN_SetLogEveryConnection     SetLogEveryConnection;
@@ -132,6 +137,7 @@ static BOOL PB_LoadDirect(PBApi* api)
     PB_BIND(Stop,                     "Stop");
     #undef PB_BIND
 
+    api->SetConnectionCallbackEx = (PFN_SetConnectionCallbackEx)(void*)GetProcAddress(api->dll, "ProxyBridge_SetConnectionCallbackEx");
     return TRUE;
 }
 

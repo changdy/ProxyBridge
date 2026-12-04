@@ -25,12 +25,20 @@ static LRESULT CALLBACK ListDarkSubProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT
             case CDDS_ITEMPREPAINT:
             {
                 wchar_t txt[64] = {0};
-                HDITEMW hi; hi.mask = HDI_TEXT; hi.pszText = txt; hi.cchTextMax = 64;
+                HDITEMW hi = {0}; hi.mask = HDI_TEXT | HDI_FORMAT; hi.pszText = txt; hi.cchTextMax = 64;
                 Header_GetItem(nh->hwndFrom, (int)cd->dwItemSpec, &hi);
                 FillRect(cd->hdc, &cd->rc, g_brPanel);
                 SetBkMode(cd->hdc, TRANSPARENT);
                 SetTextColor(cd->hdc, C_TEXT);
                 RECT tr = cd->rc; tr.left += 6; tr.right -= 4;
+                if (hi.fmt & (HDF_SORTUP | HDF_SORTDOWN))
+                {
+                    RECT arrow = tr;
+                    arrow.left = max(arrow.left, arrow.right - Sc(18));
+                    DrawTextW(cd->hdc, hi.fmt & HDF_SORTUP ? L"▲" : L"▼", -1, &arrow,
+                              DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                    tr.right = arrow.left;
+                }
                 DrawTextW(cd->hdc, txt, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 RECT ln = { cd->rc.right - 1, cd->rc.top, cd->rc.right, cd->rc.bottom };
                 FillRect(cd->hdc, &ln, g_brBg);   // subtle column divider

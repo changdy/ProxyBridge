@@ -25,6 +25,7 @@ static HANDLE           g_ipcTestDone = NULL;
 static volatile LONG    g_ipcTestResult = -1;
 static PBLogCallback        g_ipcLogCb = NULL;
 static PBConnectionCallback g_ipcConnCb = NULL;
+static PBConnectionCallbackEx g_ipcConnCbEx = NULL;
 static PBTestLogCallback    g_ipcTestCb = NULL;
 static void*                g_ipcTestUser = NULL;
 
@@ -51,6 +52,19 @@ static DWORD WINAPI PbIpcReader(LPVOID arg)
             PbR_Str(&r, b, sizeof(b), NULL); UINT32 port = PbR_U32(&r);
             PbR_Str(&r, c, sizeof(c), NULL);
             if (r.ok && g_ipcConnCb) g_ipcConnCb(a, pid, b, (unsigned short)port, c);
+            if (r.ok && g_ipcConnCbEx)
+            {
+                char path[1024] = "", domain[256] = "";
+                UINT64 timestamp = 0;
+                if (r.pos < r.len)   // old services send only the prefix
+                {
+                    PbR_Str(&r, path, sizeof(path), NULL);
+                    PbR_Str(&r, domain, sizeof(domain), NULL);
+                    UINT32 lo = PbR_U32(&r), hi = PbR_U32(&r);
+                    timestamp = ((UINT64)hi << 32) | lo;
+                }
+                if (r.ok) g_ipcConnCbEx(a, pid, b, (unsigned short)port, c, path, domain, timestamp);
+            }
         }
         else if (type == PBEVT_TEST_LINE)
         {
@@ -170,6 +184,7 @@ static UINT32 IpcGetFlows(PBFlow *out, UINT32 max)
 static void IpcSetEnabled(BOOL v)     { PBIPC_BEGIN(PBOP_SET_ENABLED);     PbW_U32(&_w, v != 0); PbIpcCall(_b, _w.len); }
 static void IpcSetLogCallback(PBLogCallback cb)               { g_ipcLogCb = cb; }
 static void IpcSetConnectionCallback(PBConnectionCallback cb) { g_ipcConnCb = cb; }
+static void IpcSetConnectionCallbackEx(PBConnectionCallbackEx cb) { g_ipcConnCbEx = cb; }
 static BOOL IpcStart(void) { PBIPC_BEGIN(PBOP_START); PBIPC_END(); }
 static BOOL IpcStop(void)  { PBIPC_BEGIN(PBOP_STOP);  PBIPC_END(); }
 
@@ -284,6 +299,7 @@ static int PB_LoadService(PBApi* api)
     api->MoveRuleToPosition = IpcMoveRule;         api->GetRulePosition = IpcGetRulePos;
     api->SetLogCallback = IpcSetLogCallback;
     api->SetConnectionCallback = IpcSetConnectionCallback;
+    api->SetConnectionCallbackEx = IpcSetConnectionCallbackEx;
     api->SetTrafficLoggingEnabled = IpcSetTrafficLog;   api->SetEnabled = IpcSetEnabled;   api->SetLogEveryConnection = IpcSetLogAll;
     api->ClearConnectionLogs = IpcClearConnLogs;   api->Start = IpcStart; api->Stop = IpcStop;
     api->GetFlows = IpcGetFlows;

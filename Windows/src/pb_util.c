@@ -19,8 +19,9 @@ const char* extract_filename(const char* path)
     if (!path) return "";
     const char* last_backslash = strrchr(path, '\\');
     const char* last_slash = strrchr(path, '/');
-    const char* last_separator = (last_backslash > last_slash) ? last_backslash : last_slash;
-    return last_separator ? (last_separator + 1) : path;
+    if (last_slash && (!last_backslash || last_slash > last_backslash))
+        last_backslash = last_slash;
+    return last_backslash ? last_backslash + 1 : path;
 }
 
 char* skip_whitespace(char *str)

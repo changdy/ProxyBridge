@@ -89,6 +89,16 @@ void PB_SetActiveProfile(const wchar_t* name);
 BOOL PB_GetCheckUpdates(void);
 void PB_SetCheckUpdates(BOOL enable);
 
+#define PB_CONN_COLUMNS 7
+typedef struct {
+    int widths[PB_CONN_COLUMNS];   // 96-DPI pixels, -1 for the default width
+    int sortColumn;
+    BOOL sortAscending;
+} PBConnectionLayout;
+
+void PB_GetConnectionLayout(PBConnectionLayout* layout);
+void PB_SetConnectionLayout(const PBConnectionLayout* layout);
+
 // *.pbprofile. Load fills defaults if the file is missing/invalid.
 void PB_ProfileDefaults(PBProfile* p, const wchar_t* name);
 void PB_ProfileLoad(const wchar_t* name, PBProfile* p);

@@ -225,7 +225,7 @@ static HWND FlowsCreate(HWND parent)
     static const int w[7] = { 190, 250, 70, 120, 330, 90, 90 };
     LVCOLUMNW c; c.mask = LVCF_TEXT | LVCF_WIDTH;
     for (int i = 0; i < 7; i++) { c.pszText = (LPWSTR)T(g_flColStr[i]); c.cx = Sc(w[i]); ListView_InsertColumn(g_hFlows, i, &c); }
-    g_hFlowsClear = CreateWindowExW(0, L"BUTTON", T(S_FL_CLEAR), WS_CHILD | BS_PUSHBUTTON | WS_TABSTOP,
+    g_hFlowsClear = CreateWindowExW(0, L"BUTTON", T(S_FL_CLEAR), WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
                                     0, 0, 0, 0, parent, (HMENU)(UINT_PTR)IDC_FLOWS_CLEAR, g_hInst, NULL);
     return g_hFlows;
 }

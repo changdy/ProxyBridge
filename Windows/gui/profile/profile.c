@@ -209,13 +209,20 @@ static BOOL write_file_atomic(const wchar_t* path, const char* data, size_t len)
 
 // settings.json - all fields loaded/saved together so each public accessor only touches
 // the one it cares about while preserving the rest.
-typedef struct { int checkUpd, startWin; char lastCheck[64]; char activeName[256]; } Settings;
+typedef struct {
+    int checkUpd, startWin;
+    char lastCheck[64], activeName[256];
+    PBConnectionLayout connections;
+} Settings;
 
 static void settings_load(Settings* s)
 {
     s->checkUpd = 1; s->startWin = 0;
     strcpy_s(s->lastCheck,  sizeof(s->lastCheck),  "0001-01-01T00:00:00");
     strcpy_s(s->activeName, sizeof(s->activeName), "Default");
+    for (int i = 0; i < PB_CONN_COLUMNS; i++) s->connections.widths[i] = -1;
+    s->connections.sortColumn = 0;
+    s->connections.sortAscending = FALSE;
     wchar_t sp[MAX_PATH]; settings_path(sp, MAX_PATH);
     DWORD len = 0; char* txt = read_file(sp, &len);
     if (!txt) return;
@@ -228,6 +235,31 @@ static void settings_load(Settings* s)
         if (lc) strncpy_s(s->lastCheck, sizeof(s->lastCheck), lc, _TRUNCATE);
         const char* an = json_str(root, "ActiveProfileName", NULL);
         if (an) strncpy_s(s->activeName, sizeof(s->activeName), an, _TRUNCATE);
+        const JVal* columns = json_get(root, "ConnectionColumnWidths");
+        BOOL separateIconColumn = FALSE;
+        const int oldIconColumn = 2;
+        if (columns && columns->type == J_ARR)
+        {
+            int count = 0;
+            for (const JVal* width = columns->child; width && count <= PB_CONN_COLUMNS + 1; width = width->next) count++;
+            separateIconColumn = count == PB_CONN_COLUMNS + 1;
+            const JVal* width = columns->child;
+            for (int i = 0; width && i < PB_CONN_COLUMNS; i++, width = width->next)
+            {
+                if (separateIconColumn && i == oldIconColumn) width = width->next;
+                if (width->type == J_NUM && width->nval >= 0 && width->nval <= 32767)
+                    s->connections.widths[i] = (int)width->nval;
+            }
+        }
+        const JVal* sort = json_get(root, "ConnectionSortColumn");
+        if (sort && sort->type == J_NUM && sort->nval >= 0 && sort->nval < PB_CONN_COLUMNS + separateIconColumn)
+        {
+            int column = (int)sort->nval;
+            // The retired icon column and the process column now share a sort key.
+            if (separateIconColumn && column >= oldIconColumn) column--;
+            s->connections.sortColumn = column;
+            s->connections.sortAscending = json_bool(root, "ConnectionSortAscending", 0) != 0;
+        }
         json_free(root);
     }
     free(txt);
@@ -242,7 +274,18 @@ static void settings_save(const Settings* s)
     sb_put(&b, "  \"CheckForUpdatesOnStartup\": "); sb_put(&b, s->checkUpd ? "true" : "false"); sb_put(&b, ",\n");
     sb_put(&b, "  \"LastUpdateCheck\": "); sb_json_str(&b, s->lastCheck); sb_put(&b, ",\n");
     sb_put(&b, "  \"StartWithWindows\": "); sb_put(&b, s->startWin ? "true" : "false"); sb_put(&b, ",\n");
-    sb_put(&b, "  \"ActiveProfileName\": "); sb_json_str(&b, s->activeName); sb_put(&b, "\n}\n");
+    sb_put(&b, "  \"ActiveProfileName\": "); sb_json_str(&b, s->activeName); sb_put(&b, ",\n");
+    sb_put(&b, "  \"ConnectionColumnWidths\": [");
+    char number[64];
+    for (int i = 0; i < PB_CONN_COLUMNS; i++)
+    {
+        _snprintf_s(number, sizeof(number), _TRUNCATE, "%s%d", i ? ", " : "", s->connections.widths[i]);
+        sb_put(&b, number);
+    }
+    _snprintf_s(number, sizeof(number), _TRUNCATE, "],\n  \"ConnectionSortColumn\": %d,\n", s->connections.sortColumn);
+    sb_put(&b, number);
+    sb_put(&b, "  \"ConnectionSortAscending\": "); sb_put(&b, s->connections.sortAscending ? "true" : "false");
+    sb_put(&b, "\n}\n");
     write_file_atomic(sp, b.buf, b.len);
     sb_free(&b);
 }
@@ -270,6 +313,19 @@ void PB_SetCheckUpdates(BOOL enable)
 {
     Settings s; settings_load(&s);
     s.checkUpd = enable ? 1 : 0;
+    settings_save(&s);
+}
+
+void PB_GetConnectionLayout(PBConnectionLayout* layout)
+{
+    Settings s; settings_load(&s);
+    *layout = s.connections;
+}
+
+void PB_SetConnectionLayout(const PBConnectionLayout* layout)
+{
+    Settings s; settings_load(&s);
+    s.connections = *layout;
     settings_save(&s);
 }
 

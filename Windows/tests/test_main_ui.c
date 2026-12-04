@@ -41,6 +41,93 @@ static void MkFlow(PBFlow* f, UINT64 id, DWORD pid, const char* name, const char
 static BOOL MenuChecked(HWND h, UINT id) { UINT st = GetMenuState(GetMenu(h), id, MF_BYCOMMAND); return st != (UINT)-1 && (st & MF_CHECKED); }
 static BOOL MenuExists(HWND h, UINT id)  { return GetMenuState(GetMenu(h), id, MF_BYCOMMAND) != (UINT)-1; }
 
+static void SortConnections(int col)
+{
+    NMLISTVIEW click = {0};
+    click.hdr.hwndFrom = g_hConnLog;
+    click.hdr.code = LVN_COLUMNCLICK;
+    click.iSubItem = g_connColumnBySubitem[col];
+    SendMessageW(g_hMain, WM_NOTIFY, IDC_CONNECTIONS, (LPARAM)&click);
+}
+
+static void CheckConnections(void)
+{
+    HWND header = ListView_GetHeader(g_hConnLog);
+    CHECK(Header_GetItemCount(header) == PB_CONN_COLUMNS);
+    CHECK(g_connLayout.sortColumn == CONN_TIME && !g_connLayout.sortAscending);
+    int order[PB_CONN_COLUMNS];
+    CHECK(ListView_GetColumnOrderArray(g_hConnLog, PB_CONN_COLUMNS, order));
+    CHECK(order[CONN_TIME] == g_connColumnBySubitem[CONN_TIME] && order[CONN_NAME] == 0);
+    CHECK(!(ListView_GetExtendedListViewStyle(g_hConnLog) & LVS_EX_SUBITEMIMAGES));
+    int iconWidth, iconHeight;
+    CHECK(ImageList_GetIconSize(ListView_GetImageList(g_hConnLog, LVSIL_SMALL), &iconWidth, &iconHeight) &&
+          iconWidth == Sc(20) && iconHeight == Sc(20));
+    for (int col = 0; col < PB_CONN_COLUMNS; col++)
+    {
+        LVCOLUMNW column = {0}; column.mask = LVCF_FMT;
+        HDITEMW heading = {0}; heading.mask = HDI_FORMAT;
+        CHECK(ListView_GetColumn(g_hConnLog, col, &column) && (column.fmt & LVCFMT_JUSTIFYMASK) == LVCFMT_LEFT);
+        CHECK(Header_GetItem(header, col, &heading) && (heading.fmt & HDF_JUSTIFYMASK) == HDF_LEFT);
+    }
+
+    wchar_t executable[MAX_PATH]; char path[MAX_PATH * 3];
+    GetModuleFileNameW(NULL, executable, ARRAYSIZE(executable));
+    WideCharToMultiByte(CP_UTF8, 0, executable, -1, path, ARRAYSIZE(path), NULL, NULL);
+    ConnRow legacy = {0};
+    legacy.pid = GetCurrentProcessId();
+    const wchar_t* name = wcsrchr(executable, L'\\');
+    CHECK(name != NULL);
+    if (name) lstrcpynW(legacy.name, name + 1, ARRAYSIZE(legacy.name));
+    ConnReadLegacyPath(&legacy);
+    CHECK(!wcscmp(legacy.path, executable));
+    const UINT64 time = 134408160000000000ull;
+    PBConnCbEx("test-main.exe", 2, "2001:db8::10", 443, "Proxy SOCKS5://127.0.0.1:1080 (UDP)", path, "new.example", time);
+    PBConnCbEx("old.exe", 11, "192.0.2.10", 80, "Direct", NULL, NULL, time - 10000000);
+    SendMessageW(g_hMain, WM_TIMER, TIMER_LOG, 0);
+    CHECK(ListView_GetItemCount(g_hConnLog) == 2 && g_connView[0]->pid == 2);
+    CHECK(!wcscmp(g_connView[0]->path, executable) && !wcscmp(g_connView[0]->domain, L"new.example"));
+    CHECK(g_connView[1]->domain[0] == 0);
+    RedrawWindow(g_hConnLog, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
+    CHECK(ConnIcon(g_connView[0]) != NULL);
+
+    wchar_t text[128];
+    NMLVDISPINFOW info = {0};
+    info.hdr.hwndFrom = g_hConnLog;
+    info.hdr.code = LVN_GETDISPINFOW;
+    info.item.mask = LVIF_TEXT;
+    info.item.iSubItem = g_connColumnBySubitem[CONN_ADDRESS];
+    info.item.pszText = text;
+    info.item.cchTextMax = ARRAYSIZE(text);
+    SendMessageW(g_hMain, WM_NOTIFY, IDC_CONNECTIONS, (LPARAM)&info);
+    CHECK(!wcscmp(text, L"[2001:db8::10]:443"));
+    info.item.iSubItem = g_connColumnBySubitem[CONN_TIME];
+    SendMessageW(g_hMain, WM_NOTIFY, IDC_CONNECTIONS, (LPARAM)&info);
+    CHECK(wcslen(text) == 8 && text[2] == L':' && text[5] == L':');
+    ConnText(g_connView[0], CONN_MODE, text, ARRAYSIZE(text));
+    CHECK(wcsstr(text, L"SOCKS5 proxy") && wcsstr(text, L"UDP") && wcsstr(text, L"127.0.0.1:1080"));
+    info.item.mask = LVIF_IMAGE;
+    info.item.iSubItem = g_connColumnBySubitem[CONN_NAME];
+    SendMessageW(g_hMain, WM_NOTIFY, IDC_CONNECTIONS, (LPARAM)&info);
+    CHECK(info.item.iImage == I_IMAGENONE);
+    info.item.iSubItem = g_connColumnBySubitem[CONN_PATH];
+    SendMessageW(g_hMain, WM_NOTIFY, IDC_CONNECTIONS, (LPARAM)&info);
+    CHECK(info.item.iImage == I_IMAGENONE);
+
+    SetWindowTextW(g_hConnSearch, L"new.example");
+    CHECK(ListView_GetItemCount(g_hConnLog) == 1 && g_connView[0]->pid == 2);
+    SetWindowTextW(g_hConnSearch, L"");
+    CHECK(ListView_GetItemCount(g_hConnLog) == 2);
+    SortConnections(CONN_PID);
+    CHECK(g_connView[0]->pid == 2);
+    SortConnections(CONN_PID);
+    CHECK(g_connView[0]->pid == 11);
+    CHECK(ListView_SetColumnWidth(g_hConnLog, CONN_PATH, 317));
+    CHECK(ListView_SetColumnWidth(g_hConnLog, g_connColumnBySubitem[CONN_TIME], 121));
+    CHECK(ListView_SetColumnWidth(g_hConnLog, g_connColumnBySubitem[CONN_NAME], 183));
+    SendMessageW(g_hMain, WM_COMMAND, IDC_CONN_CLEAR, 0);
+    CHECK(ListView_GetItemCount(g_hConnLog) == 0);
+}
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
 {
     (void)hPrev; (void)cmd; (void)show;
@@ -66,6 +153,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
     CHECK(g_hMain != NULL);
     BuildMainMenu(g_hMain); DrawMenuBar(g_hMain); TrayAdd(g_hMain); SyncMenuChecks(g_hMain); RebuildProfileMenu(g_hMain); UpdateTitle();
     g_api.SetEnabled(g_proxyEnabled);                       /* what startup does */
+
+    ShowWindow(g_hMain, SW_SHOWNOACTIVATE);
+    CheckConnections();
 
     /* 1. on by default: the item exists, is checked, and nothing says "paused" */
     wchar_t title[256]; GetWindowTextW(g_hMain, title, 256);
@@ -119,7 +209,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
     { TCITEMW ti; wchar_t tx[64]; ti.mask = TCIF_TEXT; ti.pszText = tx; ti.cchTextMax = 64;
       BOOL gi = TabCtrl_GetItem(g_hTab, 2, &ti); CHECK(TabCtrl_GetItemCount(g_hTab) == 3 && gi && !wcscmp(tx, L"Live Connections")); }
     CHECK(g_hFlows != NULL && !IsWindowVisible(g_hFlows) && g_fl == NULL && g_flSnap == NULL);          /* nothing is polled or held until opened */
-    ShowWindow(g_hMain, SW_SHOWNOACTIVATE);
     g_stubN = 0;
     SelectTab(2);                                                                                      /* opening the tab polls at once (on a worker thread) */
     PumpFlows();
@@ -252,5 +341,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
 
     TrayRemove();
     DestroyWindow(g_hMain);
+    HWND host = CreateWindowExW(0, L"STATIC", NULL, WS_POPUP, 0, 0, 500, 300, NULL, NULL, hInst, NULL);
+    CHECK(host && ConnCreate(host));
+    if (host && IsWindow(g_hConnLog))
+    {
+        CHECK(ListView_GetColumnWidth(g_hConnLog, CONN_PATH) == 317);
+        CHECK(ListView_GetColumnWidth(g_hConnLog, g_connColumnBySubitem[CONN_TIME]) == 121);
+        CHECK(ListView_GetColumnWidth(g_hConnLog, g_connColumnBySubitem[CONN_NAME]) == 183);
+        CHECK(g_connLayout.sortColumn == CONN_PID && !g_connLayout.sortAscending);
+        ConnClear(TRUE);
+    }
+    if (host) DestroyWindow(host);
     return pbtest_done("test_main_ui");
 }

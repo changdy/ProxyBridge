@@ -1,7 +1,6 @@
 // ui/logview.h - log panel storage + connection-log filtering.
 //
-// Unity-build include: pulled into main.c after the globals (LogStore, g_connStore/
-// g_actStore, g_autoClear, g_flt/g_fltCount, g_profile) it operates on. Not standalone.
+// Unity-build include: pulled into main.c after the log, filter and profile globals.
 #ifndef PB_UI_LOGVIEW_H
 #define PB_UI_LOGVIEW_H
 

@@ -121,6 +121,19 @@ int main(void)
     PB_ProfileLoad(L"broken", &h);
     CHECK(h.ruleCount >= 0 && h.ruleCount <= PB_MAX_RULE);
 
+    /* Column sizes and sorting move with their columns when the icon column is removed. */
+    wchar_t settings[MAX_PATH]; _snwprintf_s(settings, MAX_PATH, _TRUNCATE, L"%s\\settings.json", dir);
+    write_file(settings, "{\"ConnectionColumnWidths\":[90,140,45,75,220,130,180,165],"
+                         "\"ConnectionSortColumn\":7,\"ConnectionSortAscending\":true}");
+    PBConnectionLayout layout;
+    PB_GetConnectionLayout(&layout);
+    const int expected[PB_CONN_COLUMNS] = { 90, 140, 75, 220, 130, 180, 165 };
+    CHECK(memcmp(layout.widths, expected, sizeof(expected)) == 0);
+    CHECK(layout.sortColumn == PB_CONN_COLUMNS - 1 && layout.sortAscending);
+    PB_SetConnectionLayout(&layout);
+    PB_GetConnectionLayout(&layout);
+    CHECK(memcmp(layout.widths, expected, sizeof(expected)) == 0 && layout.sortColumn == PB_CONN_COLUMNS - 1);
+
     rm_tree(root);
     return pbtest_done("test_profile");
 }

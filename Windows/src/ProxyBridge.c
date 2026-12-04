@@ -74,6 +74,29 @@ volatile LONG port_direct_bitmap[2048]  = {0};  // 8 KB
 UINT16 g_local_relay_port = LOCAL_PROXY_PORT;
 LogCallback g_log_callback = NULL;
 ConnectionCallback g_connection_callback = NULL;
+static ConnectionCallbackEx g_connection_callback_ex = NULL;
+
+static BOOL HasConnectionCallback(void)
+{
+    return g_connection_callback != NULL || g_connection_callback_ex != NULL;
+}
+
+static void NotifyConnection(const char* process, DWORD pid, const char* ip, UINT16 port,
+                             const char* info, UINT32 dest4, const UINT8* dest6)
+{
+    const char* name = extract_filename(process);
+    if (g_connection_callback_ex)
+    {
+        char domain[256] = "";
+        FILETIME time;
+        GetSystemTimeAsFileTime(&time);
+        if (dest6) dns_cache_lookup_v6(dest6, domain, sizeof(domain));
+        else       dns_cache_lookup(dest4, domain, sizeof(domain));
+        g_connection_callback_ex(name, pid, ip, port, info, name != process ? process : "", domain,
+                                 ((UINT64)time.dwHighDateTime << 32) | time.dwLowDateTime);
+    }
+    if (g_connection_callback) g_connection_callback(name, pid, ip, port, info);
+}
 
 char  *g_pidtbl_buf = NULL;
 DWORD  g_pidtbl_cap = 0;
@@ -192,8 +215,15 @@ DWORD WINAPI packet_processor(LPVOID arg)
         recv_fail_streak = 0;
 
         PWINDIVERT_IPV6HDR ipv6_header = NULL;
+        PVOID payload = NULL;
+        UINT payload_len = 0;
         WinDivertHelperParsePacket(packet, packet_len, &ip_header, &ipv6_header, NULL,
-            NULL, NULL, &tcp_header, &udp_header, NULL, NULL, NULL, NULL);
+            NULL, NULL, &tcp_header, &udp_header, &payload, &payload_len, NULL, NULL);
+
+        // WinDivert reports loopback packets as outbound, including replies from local DNS resolvers.
+        if (udp_header && (!addr.Outbound || addr.Loopback) && udp_header->SrcPort == htons(53) &&
+            udp_header->DstPort != htons(LOCAL_UDP_RELAY_PORT))
+            snoop_dns_response((const UINT8*)payload, (int)payload_len);
 
         if (ip_header == NULL)
         {
@@ -248,7 +278,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                         continue;
                     }
 
-                    if (!g_has_active_rules && g_connection_callback == NULL)
+                    if (!g_has_active_rules && !HasConnectionCallback())
                     {
                         WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
                         continue;
@@ -280,7 +310,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                     if (action6u == RULE_ACTION_PROXY && (dp == 546 || dp == 547))
                         action6u = RULE_ACTION_DIRECT;
 
-                    if (g_connection_callback != NULL && pid6u > 0)
+                    if (HasConnectionCallback() && pid6u > 0)
                     {
                         // Fold the 128-bit destination into a 32-bit key so the log-dedup
                         // table distinguishes different IPv6 hosts. Passing 0 (as before)
@@ -300,7 +330,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                                 if (action6u==RULE_ACTION_PROXY){PROXY_CONFIG*pc=find_proxy_config(pcid6u);if(pc)snprintf(pinfo,sizeof(pinfo),"Proxy %s://%s:%d (UDP)",pc->type==PROXY_TYPE_HTTP?"HTTP":"SOCKS5",pc->host,pc->port);else snprintf(pinfo,sizeof(pinfo),"Proxy (UDP)");}
                                 else if(action6u==RULE_ACTION_DIRECT) snprintf(pinfo,sizeof(pinfo),"Direct (UDP)");
                                 else snprintf(pinfo,sizeof(pinfo),"Blocked (UDP)");
-                                g_connection_callback(extract_filename(pname),pid6u,dstr,dp,pinfo);
+                                NotifyConnection(pname, pid6u, dstr, dp, pinfo, 0, (const UINT8*)ipv6_header->DstAddr);
                                 if(g_traffic_logging_enabled) add_logged_connection(pid6u,v6key,dp,action6u);
                             }
                         }
@@ -348,14 +378,6 @@ DWORD WINAPI packet_processor(LPVOID arg)
                 {
                     if (udp_header->DstPort != htons(LOCAL_UDP_RELAY_PORT))
                     {
-                        // Snoop IPv6 DNS responses (AAAA records) for the domain cache.
-                        if (ntohs(udp_header->SrcPort) == 53)
-                        {
-                            const UINT8 *udp_payload6 = (const UINT8 *)udp_header + sizeof(WINDIVERT_UDPHDR);
-                            int udp_payload6_len = (int)(ntohs(udp_header->Length) - sizeof(WINDIVERT_UDPHDR));
-                            if (udp_payload6_len > 0)
-                                snoop_dns_response(udp_payload6, udp_payload6_len);
-                        }
                         WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
                         continue;
                     }
@@ -453,7 +475,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                     continue;
                 }
 
-                if (!g_has_active_rules && g_connection_callback == NULL)
+                if (!g_has_active_rules && !HasConnectionCallback())
                 {
                     WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
                     continue;
@@ -477,7 +499,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                         action6 = RULE_ACTION_DIRECT;
                 }
 
-                if (g_connection_callback != NULL && tcp_header->Syn && !tcp_header->Ack && pid6 > 0)
+                if (HasConnectionCallback() && tcp_header->Syn && !tcp_header->Ack && pid6 > 0)
                 {
                     // Fold the 128-bit destination into a 32-bit dedup key so different
                     // IPv6 hosts aren't collapsed into one entry (see IPv6 UDP path).
@@ -509,8 +531,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                             else
                                 snprintf(proxy_info, sizeof(proxy_info), "Blocked");
 
-                            const char *display_name = extract_filename(process_name);
-                            g_connection_callback(display_name, pid6, dest_ip_str, dp, proxy_info);
+                            NotifyConnection(process_name, pid6, dest_ip_str, dp, proxy_info, 0, d6);
 
                             if (g_traffic_logging_enabled)
                                 add_logged_connection(pid6, v6key, dp, action6);
@@ -634,7 +655,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                     UINT16 dest_port = ntohs(udp_header->DstPort);
 
                     // if no rule configuree all connection direct with no checks avoid unwanted memory and pocessing whcich could delay
-                    if (!g_has_active_rules && g_connection_callback == NULL)
+                    if (!g_has_active_rules && !HasConnectionCallback())
                     {
                         // No rules and no logging - pass through immediately (no checksum needed for unmodified packets)
                         WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
@@ -672,7 +693,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                     // only log if callback is set
                     // reuse pid from check_process_rule
                     // CLI use no log flag
-                    if (g_connection_callback != NULL && pid > 0)
+                    if (HasConnectionCallback() && pid > 0)
                     {
                         char process_name[MAX_PROCESS_NAME];
 
@@ -703,8 +724,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                                     snprintf(proxy_info, sizeof(proxy_info), "Blocked (UDP)");
                                 }
 
-                                const char* display_name = extract_filename(process_name);
-                                g_connection_callback(display_name, pid, dest_ip_str, dest_port, proxy_info);
+                                NotifyConnection(process_name, pid, dest_ip_str, dest_port, proxy_info, dest_ip, NULL);
 
                                 if (g_traffic_logging_enabled)
                                 {
@@ -758,16 +778,6 @@ DWORD WINAPI packet_processor(LPVOID arg)
             {
                 if (udp_header->DstPort != htons(LOCAL_UDP_RELAY_PORT))
                 {
-                    // Snoop DNS responses to build the IP→hostname cache used by
-                    // socks5_connect_domain() so that SOCKS5 proxies receive the
-                    // original hostname instead of a bare IP (issue #138).
-                    if (ntohs(udp_header->SrcPort) == 53)
-                    {
-                        const UINT8 *udp_payload = (const UINT8 *)udp_header + sizeof(WINDIVERT_UDPHDR);
-                        int udp_payload_len = (int)(ntohs(udp_header->Length) - sizeof(WINDIVERT_UDPHDR));
-                        if (udp_payload_len > 0)
-                            snoop_dns_response(udp_payload, udp_payload_len);
-                    }
                     // Unmodified packet no checksum needed
                     WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
                     continue;
@@ -902,7 +912,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                 }
 
                 // avoid rule pocess and packet process if no rules
-                if (!g_has_active_rules && g_connection_callback == NULL)
+                if (!g_has_active_rules && !HasConnectionCallback())
                 {
                     WinDivertSend(windivert_handle, packet, packet_len, NULL, &addr);
                     continue;
@@ -923,7 +933,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                     action = RULE_ACTION_DIRECT;
 
                 // only new TCP/SYN inital fist packet
-                if (g_connection_callback != NULL && tcp_header->Syn && !tcp_header->Ack && pid > 0)
+                if (HasConnectionCallback() && tcp_header->Syn && !tcp_header->Ack && pid > 0)
                 {
                     char process_name[MAX_PROCESS_NAME];
                     if (pid > 0 && get_process_name_from_pid(pid, process_name, sizeof(process_name)))
@@ -955,8 +965,7 @@ DWORD WINAPI packet_processor(LPVOID arg)
                                 snprintf(proxy_info, sizeof(proxy_info), "Blocked");
                             }
 
-                            const char* display_name = extract_filename(process_name);
-                            g_connection_callback(display_name, pid, dest_ip_str, orig_dest_port, proxy_info);
+                            NotifyConnection(process_name, pid, dest_ip_str, orig_dest_port, proxy_info, orig_dest_ip, NULL);
 
                             if (g_traffic_logging_enabled)
                             {
@@ -1114,6 +1123,11 @@ PROXYBRIDGE_API void ProxyBridge_SetLogCallback(LogCallback callback)
 PROXYBRIDGE_API void ProxyBridge_SetConnectionCallback(ConnectionCallback callback)
 {
     g_connection_callback = callback;
+}
+
+PROXYBRIDGE_API void ProxyBridge_SetConnectionCallbackEx(ConnectionCallbackEx callback)
+{
+    g_connection_callback_ex = callback;
 }
 
 PROXYBRIDGE_API void ProxyBridge_SetTrafficLoggingEnabled(BOOL enable)

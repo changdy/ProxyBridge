@@ -41,6 +41,8 @@ enum {
     S_UPD_DONTASK, S_UPD_LATEST, S_UPD_ERR, S_UPD_DLING, S_UPD_DLFAIL,
     S_L_NAME, S_COL_NAME, S_CHK_SENDDOMAIN,
     S_M_ZOOM_IN, S_M_ZOOM_OUT, S_M_ZOOM_RESET,
+    S_CONN_TIME, S_CONN_NAME, S_CONN_PATH, S_CONN_ADDRESS, S_CONN_DOMAIN, S_CONN_MODE,
+    S_CONN_DIRECT, S_CONN_PROXY, S_CONN_BLOCKED, S_CONN_HTTP, S_CONN_SOCKS5,
     S_COUNT
 };
 
@@ -226,6 +228,17 @@ static const wchar_t* const g_strings[S_COUNT][2] = {
     /* S_M_ZOOM_IN         */ { L"Increase Text Size	Ctrl++", L"放大文字	Ctrl++" },
     /* S_M_ZOOM_OUT        */ { L"Decrease Text Size	Ctrl+-", L"缩小文字	Ctrl+-" },
     /* S_M_ZOOM_RESET      */ { L"Reset Text Size	Ctrl+0", L"重置文字大小	Ctrl+0" },
+    /* S_CONN_TIME         */ { L"Time", L"时间" },
+    /* S_CONN_NAME         */ { L"Process name", L"进程文件名" },
+    /* S_CONN_PATH         */ { L"Process path", L"进程文件路径" },
+    /* S_CONN_ADDRESS      */ { L"Remote address", L"远程地址" },
+    /* S_CONN_DOMAIN       */ { L"Remote domain (inferred)", L"远程域名（推测）" },
+    /* S_CONN_MODE         */ { L"Access method", L"访问方式" },
+    /* S_CONN_DIRECT       */ { L"Direct", L"直连" },
+    /* S_CONN_PROXY        */ { L"Proxy", L"代理" },
+    /* S_CONN_BLOCKED      */ { L"Blocked", L"拦截" },
+    /* S_CONN_HTTP         */ { L"HTTP proxy", L"HTTP 代理" },
+    /* S_CONN_SOCKS5       */ { L"SOCKS5 proxy", L"SOCKS5 代理" },
 };
 
 static const wchar_t* T(int id) { return g_strings[id][g_lang ? 1 : 0]; }

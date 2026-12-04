@@ -74,12 +74,20 @@ static void OnLog(const char *msg)
     if (w.ok) SendEvent(b, w.len);
 }
 
-static void OnConn(const char *proc, DWORD pid, const char *ip, unsigned short port, const char *info)
+static void OnConnEx(const char *proc, DWORD pid, const char *ip, unsigned short port, const char *info,
+                     const char *path, const char *domain, UINT64 timestamp)
 {
     BYTE b[8192]; PbW w; PbW_Init(&w, b, sizeof(b));
     PbW_U32(&w, PBEVT_CONN); PbW_Str(&w, proc); PbW_U32(&w, pid);
     PbW_Str(&w, ip); PbW_U32(&w, port); PbW_Str(&w, info);
+    PbW_Str(&w, path); PbW_Str(&w, domain);
+    PbW_U32(&w, (UINT32)timestamp); PbW_U32(&w, (UINT32)(timestamp >> 32));
     if (w.ok) SendEvent(b, w.len);
+}
+
+static void OnConn(const char *proc, DWORD pid, const char *ip, unsigned short port, const char *info)
+{
+    OnConnEx(proc, pid, ip, port, info, NULL, NULL, 0);
 }
 
 // proxy test runs on its own thread so the request that started it returns immediately
@@ -276,7 +284,8 @@ static void ServeClient(void)
     // fresh engine for every client
     if (!PB_LoadDirect(&g_api)) return;
     g_api.SetLogCallback(OnLog);
-    g_api.SetConnectionCallback(OnConn);
+    if (g_api.SetConnectionCallbackEx) g_api.SetConnectionCallbackEx(OnConnEx);
+    else g_api.SetConnectionCallback(OnConn);
     InterlockedExchange(&g_evt_live, 1);
 
     for (;;)
@@ -294,6 +303,7 @@ static void ServeClient(void)
     if (g_api.Stop) g_api.Stop();
     if (g_api.SetLogCallback) g_api.SetLogCallback(NULL);
     if (g_api.SetConnectionCallback) g_api.SetConnectionCallback(NULL);
+    if (g_api.SetConnectionCallbackEx) g_api.SetConnectionCallbackEx(NULL);
     PB_UnloadDirect(&g_api);
 }
 

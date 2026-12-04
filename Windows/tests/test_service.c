@@ -7,6 +7,7 @@
 #define wmain pb_svc_wmain
 #include "../src/service/pb_service.c"
 #undef wmain
+#include "../gui/api/pb_ipc.h"
 #include <aclapi.h>
 #include "pbtest.h"
 
@@ -56,6 +57,49 @@ static BYTE  rq[PB_MSG_MAX], rs[PB_MSG_MAX];
 static PbW   W;
 static void  begin(UINT32 op) { PbW_Init(&W, rq, sizeof rq); PbW_U32(&W, op); }
 static BOOL  run(UINT32* ret) { PbW resp; PbW_Init(&resp, rs, sizeof rs); BOOL ok = Dispatch(rq, W.len, &resp); if (ok && ret) { PbR r; PbR_Init(&r, rs, resp.len); *ret = PbR_U32(&r); } return ok; }
+
+static int g_connEvents;
+static void CheckConnEvent(const char* proc, DWORD pid, const char* ip, unsigned short port, const char* info,
+                           const char* path, const char* domain, UINT64 time)
+{
+    CHECK(!strcmp(proc, "client.exe") && pid == 23 && !strcmp(ip, "2001:db8::1") && port == 443);
+    CHECK(!strcmp(info, "Direct"));
+    if (g_connEvents++ == 0)
+        CHECK(!strcmp(path, "C:\\Apps\\client.exe") && !strcmp(domain, "cached.example") && time == 0x1122334455667788ull);
+    else
+        CHECK(!path[0] && !domain[0] && time == 0);
+}
+
+static void CheckConnectionEvents(void)
+{
+    BOOL opened = CreatePipe(&g_ipcEvt, &g_evt, NULL, 0);
+    CHECK(opened);
+    if (!opened) return;
+    InitializeCriticalSection(&g_evt_lock);
+    g_evt_live = 1;
+    OnConnEx("client.exe", 23, "2001:db8::1", 443, "Direct", "C:\\Apps\\client.exe", "cached.example", 0x1122334455667788ull);
+    g_ipcConnCbEx = CheckConnEvent;
+    CloseHandle(g_evt);
+    PbIpcReader(NULL);
+    CloseHandle(g_ipcEvt);
+
+    opened = CreatePipe(&g_ipcEvt, &g_evt, NULL, 0);
+    CHECK(opened);
+    if (opened)
+    {
+        begin(PBEVT_CONN);
+        PbW_Str(&W, "client.exe"); PbW_U32(&W, 23); PbW_Str(&W, "2001:db8::1"); PbW_U32(&W, 443); PbW_Str(&W, "Direct");
+        SendEvent(rq, W.len);
+        CloseHandle(g_evt);
+        PbIpcReader(NULL);
+        CloseHandle(g_ipcEvt);
+    }
+    g_evt = g_ipcEvt = INVALID_HANDLE_VALUE;
+    g_evt_live = 0;
+    g_ipcConnCbEx = NULL;
+    DeleteCriticalSection(&g_evt_lock);
+    CHECK(g_connEvents == 2);
+}
 
 int main(void)
 {
@@ -183,5 +227,6 @@ int main(void)
           CloseHandle(h1);
       } }
 
+    CheckConnectionEvents();
     return pbtest_done("test_service");
 }
